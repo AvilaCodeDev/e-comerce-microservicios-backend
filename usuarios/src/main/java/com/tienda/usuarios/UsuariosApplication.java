@@ -16,7 +16,7 @@ public class UsuariosApplication extends ResourceConfig {
 
     public UsuariosApplication(Config config) {
         Database db = new Database(config);
-        register(JacksonFeature.class);
+        register(JacksonFeature.withoutExceptionMappers());
         register(JsonConfig.class);
         register(ErroresMapper.class);
         register(new UsuariosResource(new UsuarioRepository(db)));

@@ -26,6 +26,9 @@ public record AltaUsuario(
         if (!faltantes.isEmpty()) {
             throw ApiException.solicitudInvalida("Faltan campos obligatorios: " + String.join(", ", faltantes));
         }
+        if (genero != null && genero.length() != 1) {
+            throw ApiException.solicitudInvalida("genero debe ser un solo caracter");
+        }
     }
 
     private static boolean vacio(String s) {

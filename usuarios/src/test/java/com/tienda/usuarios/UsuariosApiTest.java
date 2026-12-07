@@ -203,6 +203,51 @@ class UsuariosApiTest {
         assertEquals(400, r.statusCode());
     }
 
+    @Test
+    void contentTypeQueNoEsJsonDevuelve415ConMensajeClaro() throws Exception {
+        HttpResponse<String> r = http.send(HttpRequest.newBuilder(URI.create(baseUrl + "/usuarios/login"))
+                .header("Content-Type", "text/plain")
+                .POST(HttpRequest.BodyPublishers.ofString("{}")).build(), HttpResponse.BodyHandlers.ofString());
+
+        assertEquals(415, r.statusCode());
+        assertEquals("El Content-Type debe ser application/json", mensaje(r));
+    }
+
+    @Test
+    void metodoQueNoEsPostDevuelve405ConMensajeClaro() throws Exception {
+        HttpResponse<String> r = http.send(HttpRequest.newBuilder(URI.create(baseUrl + "/usuarios/login"))
+                .GET().build(), HttpResponse.BodyHandlers.ofString());
+
+        assertEquals(405, r.statusCode());
+        assertEquals("Método no permitido: usa POST", mensaje(r));
+    }
+
+    @Test
+    void jsonInvalidoDevuelveMensajeJsonSinDetallesDelParser() throws Exception {
+        HttpResponse<String> mal = http.send(HttpRequest.newBuilder(URI.create(baseUrl + "/usuarios/login"))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString("{no es json")).build(), HttpResponse.BodyHandlers.ofString());
+        Map<String, Object> cuerpo = usuario("tel@correo.com");
+        cuerpo.put("telefono", "55 1234");
+        HttpResponse<String> tipo = post("/usuarios/alta_usuario", null, cuerpo);
+
+        assertEquals(400, mal.statusCode());
+        assertEquals("El cuerpo de la solicitud no es un JSON válido", mensaje(mal));
+        assertEquals(400, tipo.statusCode());
+        assertEquals("El cuerpo de la solicitud no es un JSON válido", mensaje(tipo));
+    }
+
+    @Test
+    void generoDeMasDeUnCaracterDevuelve400() throws Exception {
+        Map<String, Object> cuerpo = usuario("gen@correo.com");
+        cuerpo.put("genero", "Femenino");
+
+        HttpResponse<String> r = post("/usuarios/alta_usuario", null, cuerpo);
+
+        assertEquals(400, r.statusCode());
+        assertEquals("genero debe ser un solo caracter", mensaje(r));
+    }
+
     static HttpResponse<String> post(String ruta, String token, Map<String, ?> cuerpo) throws Exception {
         HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(baseUrl + ruta))
                 .header("Content-Type", "application/json")

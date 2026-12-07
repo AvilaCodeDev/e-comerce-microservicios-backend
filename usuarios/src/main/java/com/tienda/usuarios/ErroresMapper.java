@@ -26,10 +26,19 @@ public class ErroresMapper implements ExceptionMapper<Throwable> {
         }
         if (e instanceof WebApplicationException web && web.getResponse().getStatus() < 500) {
             int status = web.getResponse().getStatus();
-            return respuesta(status, status == 404 ? "Operación no encontrada" : "Solicitud inválida");
+            return respuesta(status, mensajeHttp(status));
         }
         LOG.log(Level.SEVERE, "Error inesperado", e);
         return respuesta(500, "Error interno del servidor");
+    }
+
+    private static String mensajeHttp(int status) {
+        return switch (status) {
+            case 404 -> "Operación no encontrada";
+            case 405 -> "Método no permitido: usa POST";
+            case 415 -> "El Content-Type debe ser application/json";
+            default -> "Solicitud inválida";
+        };
     }
 
     private static Response respuesta(int status, String mensaje) {
