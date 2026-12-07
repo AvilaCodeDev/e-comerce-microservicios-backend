@@ -65,6 +65,57 @@ public class UsuariosResource {
         return Mensaje.OK;
     }
 
+    @POST
+    @Path("consulta_usuario")
+    public UsuarioRepository.Perfil consultaUsuario(@HeaderParam("Authorization") String authorization)
+            throws SQLException {
+        return repo.consulta(autentica(authorization).idUsuario());
+    }
+
+    @POST
+    @Path("modifica_usuario")
+    public Mensaje modificaUsuario(@HeaderParam("Authorization") String authorization, ModificaUsuario cuerpo)
+            throws SQLException {
+        UsuarioRepository.UsuarioAutenticado usuario = autentica(authorization);
+        if (cuerpo == null) throw ApiException.solicitudInvalida("Falta el cuerpo de la solicitud");
+        cuerpo.valida();
+        repo.modifica(usuario.idUsuario(), cuerpo);
+        return Mensaje.OK;
+    }
+
+    @POST
+    @Path("modifica_foto")
+    public Mensaje modificaFoto(@HeaderParam("Authorization") String authorization, ModificaFoto cuerpo)
+            throws SQLException {
+        UsuarioRepository.UsuarioAutenticado usuario = autentica(authorization);
+        Campos.exige("foto", cuerpo == null ? null : cuerpo.foto());
+        repo.reemplazaFoto(usuario.idUsuario(), Campos.foto(cuerpo.foto()));
+        return Mensaje.OK;
+    }
+
+    @POST
+    @Path("elimina_foto")
+    public Mensaje eliminaFoto(@HeaderParam("Authorization") String authorization) throws SQLException {
+        repo.eliminaFoto(autentica(authorization).idUsuario());
+        return Mensaje.OK;
+    }
+
+    /** Operación interna para los demás servicios: no se expone en el gateway. */
+    @POST
+    @Path("valida_token")
+    public ValidaToken validaToken(@HeaderParam("Authorization") String authorization) throws SQLException {
+        UsuarioRepository.UsuarioAutenticado usuario = autentica(authorization);
+        return new ValidaToken(usuario.idUsuario(), usuario.email());
+    }
+
+    public record ValidaToken(long idUsuario, String email) {}
+
+    private UsuarioRepository.UsuarioAutenticado autentica(String authorization) throws SQLException {
+        String token = extraeToken(authorization);
+        if (token == null) throw ApiException.noAutorizado("Token ausente o inválido");
+        return repo.buscaPorToken(token).orElseThrow(() -> ApiException.noAutorizado("Token ausente o inválido"));
+    }
+
     static String extraeToken(String authorization) {
         if (authorization == null || !authorization.startsWith("Bearer ")) return null;
         String token = authorization.substring("Bearer ".length()).trim();

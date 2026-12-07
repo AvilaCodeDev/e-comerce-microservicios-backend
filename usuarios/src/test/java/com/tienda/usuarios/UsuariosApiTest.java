@@ -248,6 +248,201 @@ class UsuariosApiTest {
         assertEquals("genero debe ser un solo caracter", mensaje(r));
     }
 
+    static String registraYLoguea(String email) throws Exception {
+        assertEquals(200, post("/usuarios/alta_usuario", null, usuario(email)).statusCode());
+        return loguea(email);
+    }
+
+    @Test
+    void consultaPerfilDevuelveDatosYFotoDelDueno() throws Exception {
+        byte[] foto = {9, 8, 7};
+        Map<String, Object> cuerpo = usuario("perfil@correo.com");
+        cuerpo.put("apellido_materno", "Perez");
+        cuerpo.put("telefono", 5512345678L);
+        cuerpo.put("genero", "F");
+        cuerpo.put("foto", Base64.getEncoder().encodeToString(foto));
+        post("/usuarios/alta_usuario", null, cuerpo);
+        String token = loguea("perfil@correo.com");
+        registraYLoguea("otro@correo.com");
+
+        HttpResponse<String> r = post("/usuarios/consulta_usuario", token, Map.of());
+
+        assertEquals(200, r.statusCode());
+        var json = Json.lee(r.body());
+        assertEquals("perfil@correo.com", json.get("email").asText());
+        assertEquals("Ana", json.get("nombre").asText());
+        assertEquals("Lopez", json.get("apellido_paterno").asText());
+        assertEquals("Perez", json.get("apellido_materno").asText());
+        assertEquals("2000-05-17", json.get("fecha_nacimiento").asText());
+        assertEquals(5512345678L, json.get("telefono").asLong());
+        assertEquals("F", json.get("genero").asText());
+        assertEquals(Base64.getEncoder().encodeToString(foto), json.get("foto").asText());
+        assertTrue(!json.has("password") && !json.has("token"), "no debe exponer password ni token");
+    }
+
+    @Test
+    void consultaPerfilSinFotoDevuelveFotoNula() throws Exception {
+        String token = registraYLoguea("sinfoto@correo.com");
+
+        var json = Json.lee(post("/usuarios/consulta_usuario", token, Map.of()).body());
+
+        assertTrue(json.get("foto").isNull());
+    }
+
+    @Test
+    void consultaPerfilSinTokenOInvalidoDevuelve401() throws Exception {
+        assertEquals(401, post("/usuarios/consulta_usuario", null, Map.of()).statusCode());
+        assertEquals(401, post("/usuarios/consulta_usuario", "inventado", Map.of()).statusCode());
+    }
+
+    @Test
+    void validaTokenDevuelveElUsuarioAsociado() throws Exception {
+        String token = registraYLoguea("valida@correo.com");
+
+        HttpResponse<String> r = post("/usuarios/valida_token", token, Map.of());
+
+        assertEquals(200, r.statusCode());
+        var json = Json.lee(r.body());
+        assertEquals("valida@correo.com", json.get("email").asText());
+        assertTrue(json.get("id_usuario").asLong() > 0);
+    }
+
+    @Test
+    void validaTokenInvalidoOTrasLogoutDevuelve401() throws Exception {
+        String token = registraYLoguea("cerrada@correo.com");
+        post("/usuarios/logout", token, Map.of());
+
+        assertEquals(401, post("/usuarios/valida_token", token, Map.of()).statusCode());
+        assertEquals(401, post("/usuarios/valida_token", null, Map.of()).statusCode());
+    }
+
+    static Map<String, Object> cambios() {
+        Map<String, Object> m = new HashMap<>();
+        m.put("nombre", "Maria");
+        m.put("apellido_paterno", "Gomez");
+        m.put("apellido_materno", "Ruiz");
+        m.put("fecha_nacimiento", "1999-01-31");
+        m.put("telefono", 5598765432L);
+        m.put("genero", "M");
+        return m;
+    }
+
+    static com.fasterxml.jackson.databind.JsonNode perfil(String token) throws Exception {
+        return Json.lee(post("/usuarios/consulta_usuario", token, Map.of()).body());
+    }
+
+    @Test
+    void modificaPerfilSoloAfectaAlDuenoDelToken() throws Exception {
+        String mio = registraYLoguea("mio@correo.com");
+        String ajeno = registraYLoguea("ajeno@correo.com");
+
+        HttpResponse<String> r = post("/usuarios/modifica_usuario", mio, cambios());
+
+        assertEquals(200, r.statusCode());
+        var propio = perfil(mio);
+        assertEquals("Maria", propio.get("nombre").asText());
+        assertEquals("Gomez", propio.get("apellido_paterno").asText());
+        assertEquals("Ruiz", propio.get("apellido_materno").asText());
+        assertEquals("1999-01-31", propio.get("fecha_nacimiento").asText());
+        assertEquals(5598765432L, propio.get("telefono").asLong());
+        assertEquals("M", propio.get("genero").asText());
+        assertEquals("mio@correo.com", propio.get("email").asText());
+        var otro = perfil(ajeno);
+        assertEquals("Ana", otro.get("nombre").asText());
+        assertEquals("Lopez", otro.get("apellido_paterno").asText());
+    }
+
+    @Test
+    void modificaPerfilSinTokenDevuelve401() throws Exception {
+        assertEquals(401, post("/usuarios/modifica_usuario", null, cambios()).statusCode());
+        assertEquals(401, post("/usuarios/modifica_usuario", "inventado", cambios()).statusCode());
+    }
+
+    @Test
+    void modificaPerfilValidaCamposObligatoriosYFormatos() throws Exception {
+        String token = registraYLoguea("valido@correo.com");
+        Map<String, Object> sinNombre = cambios();
+        sinNombre.remove("nombre");
+        Map<String, Object> fechaMala = cambios();
+        fechaMala.put("fecha_nacimiento", "31/01/1999");
+        Map<String, Object> generoLargo = cambios();
+        generoLargo.put("genero", "Masculino");
+
+        HttpResponse<String> a = post("/usuarios/modifica_usuario", token, sinNombre);
+        HttpResponse<String> b = post("/usuarios/modifica_usuario", token, fechaMala);
+        HttpResponse<String> c = post("/usuarios/modifica_usuario", token, generoLargo);
+
+        assertEquals(400, a.statusCode());
+        assertEquals("Faltan campos obligatorios: nombre", mensaje(a));
+        assertEquals(400, b.statusCode());
+        assertEquals("fecha_nacimiento debe tener el formato AAAA-MM-DD", mensaje(b));
+        assertEquals(400, c.statusCode());
+        assertEquals("genero debe ser un solo caracter", mensaje(c));
+        assertEquals("Ana", perfil(token).get("nombre").asText());
+    }
+
+    @Test
+    void cambiaLaFotoSoloDelDuenoYLaReemplaza() throws Exception {
+        Map<String, Object> conFoto = usuario("cambia@correo.com");
+        conFoto.put("foto", Base64.getEncoder().encodeToString(new byte[] {1, 1}));
+        post("/usuarios/alta_usuario", null, conFoto);
+        String mio = loguea("cambia@correo.com");
+        String ajeno = registraYLoguea("vecino@correo.com");
+        String nueva = Base64.getEncoder().encodeToString(new byte[] {4, 5, 6});
+
+        HttpResponse<String> r = post("/usuarios/modifica_foto", mio, Map.of("foto", nueva));
+
+        assertEquals(200, r.statusCode());
+        assertEquals(nueva, perfil(mio).get("foto").asText());
+        assertTrue(perfil(ajeno).get("foto").isNull());
+        try (Connection c = conexion(); Statement s = c.createStatement()) {
+            ResultSet rs = s.executeQuery("SELECT COUNT(*) FROM fotos_usuarios");
+            rs.next();
+            assertEquals(1, rs.getInt(1));
+        }
+    }
+
+    @Test
+    void agregaFotoAUsuarioQueNoTeniaYValidaBase64() throws Exception {
+        String token = registraYLoguea("nueva@correo.com");
+
+        HttpResponse<String> mala = post("/usuarios/modifica_foto", token, Map.of("foto", "no es base64!"));
+        HttpResponse<String> falta = post("/usuarios/modifica_foto", token, Map.of());
+        HttpResponse<String> ok = post("/usuarios/modifica_foto", token,
+                Map.of("foto", Base64.getEncoder().encodeToString(new byte[] {7})));
+
+        assertEquals(400, mala.statusCode());
+        assertEquals("foto debe estar en Base64 válido", mensaje(mala));
+        assertEquals(400, falta.statusCode());
+        assertEquals("Faltan campos obligatorios: foto", mensaje(falta));
+        assertEquals(200, ok.statusCode());
+        assertEquals(Base64.getEncoder().encodeToString(new byte[] {7}), perfil(token).get("foto").asText());
+    }
+
+    @Test
+    void quitaLaFotoSoloDelDueno() throws Exception {
+        String foto = Base64.getEncoder().encodeToString(new byte[] {3, 3});
+        Map<String, Object> a = usuario("quita@correo.com");
+        a.put("foto", foto);
+        Map<String, Object> b = usuario("conserva@correo.com");
+        b.put("foto", foto);
+        post("/usuarios/alta_usuario", null, a);
+        post("/usuarios/alta_usuario", null, b);
+        String mio = loguea("quita@correo.com");
+        String ajeno = loguea("conserva@correo.com");
+
+        assertEquals(200, post("/usuarios/elimina_foto", mio, Map.of()).statusCode());
+
+        assertTrue(perfil(mio).get("foto").isNull());
+        assertEquals(foto, perfil(ajeno).get("foto").asText());
+    }
+
+    @Test
+    void cambiarOQuitarFotoSinTokenDevuelve401() throws Exception {
+        assertEquals(401, post("/usuarios/modifica_foto", null, Map.of("foto", "AQ==")).statusCode());
+        assertEquals(401, post("/usuarios/elimina_foto", "inventado", Map.of()).statusCode());
+    }
+
     static HttpResponse<String> post(String ruta, String token, Map<String, ?> cuerpo) throws Exception {
         HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(baseUrl + ruta))
                 .header("Content-Type", "application/json")
