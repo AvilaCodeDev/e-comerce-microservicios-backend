@@ -8,7 +8,6 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Types;
 import java.time.LocalDate;
-import java.time.format.DateTimeParseException;
 import java.util.Base64;
 import java.util.Optional;
 
@@ -25,22 +24,15 @@ public class UsuarioRepository {
 
     public record Credenciales(long id, String passwordHash) {}
 
+    public record UsuarioAutenticado(long idUsuario, String email) {}
+
+    public record Perfil(String email, String nombre, String apellidoPaterno, String apellidoMaterno,
+                         String fechaNacimiento, Long telefono, String genero, String foto) {}
+
     /** Inserta el usuario y su foto opcional en una sola transacción. */
     public void registra(AltaUsuario u, String passwordHash) throws SQLException {
-        LocalDate nacimiento;
-        try {
-            nacimiento = LocalDate.parse(u.fechaNacimiento());
-        } catch (DateTimeParseException e) {
-            throw ApiException.solicitudInvalida("fecha_nacimiento debe tener el formato AAAA-MM-DD");
-        }
-        byte[] foto = null;
-        if (u.foto() != null && !u.foto().isBlank()) {
-            try {
-                foto = Base64.getDecoder().decode(u.foto());
-            } catch (IllegalArgumentException e) {
-                throw ApiException.solicitudInvalida("foto debe estar en Base64 válido");
-            }
-        }
+        LocalDate nacimiento = Campos.fecha(u.fechaNacimiento());
+        byte[] foto = Campos.foto(u.foto());
         try (Connection c = db.conexion()) {
             c.setAutoCommit(false);
             try {
@@ -112,6 +104,78 @@ public class UsuarioRepository {
              PreparedStatement ps = c.prepareStatement("UPDATE usuarios SET token = NULL WHERE token = ?")) {
             ps.setString(1, token);
             return ps.executeUpdate() > 0;
+        }
+    }
+
+    /** Usuario dueño del token vigente, si existe. */
+    public Optional<UsuarioAutenticado> buscaPorToken(String token) throws SQLException {
+        try (Connection c = db.conexion();
+             PreparedStatement ps = c.prepareStatement("SELECT id, email FROM usuarios WHERE token = ?")) {
+            ps.setString(1, token);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? Optional.of(new UsuarioAutenticado(rs.getLong(1), rs.getString(2))) : Optional.empty();
+            }
+        }
+    }
+
+    public Perfil consulta(long idUsuario) throws SQLException {
+        String sql = "SELECT email, nombre, apellido_paterno, apellido_materno, fecha_nacimiento, telefono, genero,"
+                + " (SELECT foto FROM fotos_usuarios f WHERE f.id_usuario = u.id ORDER BY f.id_foto DESC LIMIT 1)"
+                + " FROM usuarios u WHERE u.id = ?";
+        try (Connection c = db.conexion(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setLong(1, idUsuario);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                long telefono = rs.getLong(6);
+                Long telefonoONulo = rs.wasNull() ? null : telefono;
+                byte[] foto = rs.getBytes(8);
+                return new Perfil(rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4),
+                        rs.getDate(5).toLocalDate().toString(), telefonoONulo, rs.getString(7),
+                        foto == null ? null : Base64.getEncoder().encodeToString(foto));
+            }
+        }
+    }
+
+    public void modifica(long idUsuario, ModificaUsuario m) throws SQLException {
+        String sql = "UPDATE usuarios SET nombre = ?, apellido_paterno = ?, apellido_materno = ?,"
+                + " fecha_nacimiento = ?, telefono = ?, genero = ? WHERE id = ?";
+        try (Connection c = db.conexion(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, m.nombre());
+            ps.setString(2, m.apellidoPaterno());
+            ps.setString(3, m.apellidoMaterno());
+            ps.setDate(4, Date.valueOf(Campos.fecha(m.fechaNacimiento())));
+            if (m.telefono() == null) ps.setNull(5, Types.BIGINT); else ps.setLong(5, m.telefono());
+            ps.setString(6, m.genero());
+            ps.setLong(7, idUsuario);
+            ps.executeUpdate();
+        }
+    }
+
+    /** Cada usuario tiene a lo más una foto: la nueva reemplaza a la anterior. */
+    public void reemplazaFoto(long idUsuario, byte[] foto) throws SQLException {
+        try (Connection c = db.conexion()) {
+            c.setAutoCommit(false);
+            try {
+                borraFotos(c, idUsuario);
+                insertaFoto(c, idUsuario, foto);
+                c.commit();
+            } catch (SQLException | RuntimeException e) {
+                c.rollback();
+                throw e;
+            }
+        }
+    }
+
+    public void eliminaFoto(long idUsuario) throws SQLException {
+        try (Connection c = db.conexion()) {
+            borraFotos(c, idUsuario);
+        }
+    }
+
+    private void borraFotos(Connection c, long idUsuario) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("DELETE FROM fotos_usuarios WHERE id_usuario = ?")) {
+            ps.setLong(1, idUsuario);
+            ps.executeUpdate();
         }
     }
 }
