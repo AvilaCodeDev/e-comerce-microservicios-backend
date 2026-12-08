@@ -1,5 +1,6 @@
 package com.tienda.compras;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -9,6 +10,8 @@ import java.time.Duration;
 
 /** Cliente HTTP del endpoint interno usuarios/valida_token. */
 public class UsuariosClient {
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final HttpClient http = HttpClient.newBuilder()
             .version(HttpClient.Version.HTTP_1_1)
@@ -21,17 +24,17 @@ public class UsuariosClient {
         this.validaToken = URI.create(base + "/usuarios/valida_token");
     }
 
-    /** Falla con 401 si el servicio de usuarios rechaza el token; cualquier otro fallo es 500. */
-    public void valida(String token) {
+    /** Devuelve el id del dueño del token; falla con 401 si usuarios lo rechaza y con 500 ante cualquier otro fallo. */
+    public long valida(String token) {
         HttpRequest request = HttpRequest.newBuilder(validaToken)
                 .timeout(Duration.ofSeconds(10))
                 .header("Authorization", "Bearer " + token)
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.noBody())
                 .build();
-        HttpResponse<Void> respuesta;
+        HttpResponse<String> respuesta;
         try {
-            respuesta = http.send(request, HttpResponse.BodyHandlers.discarding());
+            respuesta = http.send(request, HttpResponse.BodyHandlers.ofString());
         } catch (IOException e) {
             throw new IllegalStateException("No se pudo contactar al servicio de usuarios", e);
         } catch (InterruptedException e) {
@@ -41,5 +44,10 @@ public class UsuariosClient {
         int status = respuesta.statusCode();
         if (status == 401) throw ApiException.noAutorizado("Token ausente o inválido");
         if (status != 200) throw new IllegalStateException("valida_token respondió " + status);
+        try {
+            return MAPPER.readTree(respuesta.body()).get("id_usuario").asLong();
+        } catch (IOException | RuntimeException e) {
+            throw new IllegalStateException("Respuesta inválida de valida_token", e);
+        }
     }
 }

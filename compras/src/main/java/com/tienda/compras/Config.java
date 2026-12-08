@@ -2,7 +2,7 @@ package com.tienda.compras;
 
 /** Conexión a MySQL y URL del servicio de usuarios; en producción vienen de variables de entorno. */
 public record Config(String host, int port, String database, String user, String password, boolean ssl,
-                     String usuariosUrl) {
+                     String usuariosUrl, String articulosUrl) {
 
     public static Config fromEnv() {
         return new Config(
@@ -12,7 +12,8 @@ public record Config(String host, int port, String database, String user, String
                 requerida("DB_USER"),
                 requerida("DB_PASSWORD"),
                 !"false".equalsIgnoreCase(System.getenv().getOrDefault("DB_SSL", "true")),
-                System.getenv().getOrDefault("USUARIOS_URL", "http://usuarios:8080"));
+                System.getenv().getOrDefault("USUARIOS_URL", "http://usuarios:8080"),
+                System.getenv().getOrDefault("ARTICULOS_URL", "http://articulos:8080"));
     }
 
     public String jdbcUrl() {

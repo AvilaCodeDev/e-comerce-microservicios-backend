@@ -19,7 +19,8 @@ public class ComprasApplication extends ResourceConfig {
         register(JacksonFeature.withoutExceptionMappers());
         register(JsonConfig.class);
         register(ErroresMapper.class);
-        register(new ComprasResource(new ExistenciasRepository(db), new UsuariosClient(config.usuariosUrl())));
+        register(new ComprasResource(new ExistenciasRepository(db), new CarritoRepository(db),
+                new UsuariosClient(config.usuariosUrl()), new ArticulosClient(config.articulosUrl())));
         register(new ContainerLifecycleListener() {
             @Override
             public void onStartup(Container container) {}
