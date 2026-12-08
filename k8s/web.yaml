@@ -1,14 +1,6 @@
 # Antes de aplicar: crea a mano la cuenta de almacenamiento y el share de Azure Files,
 # sube web/html/index.html al share y reemplaza los placeholders (<...>).
-apiVersion: v1
-kind: Secret
-metadata:
-  name: azure-files-secret
-type: Opaque
-stringData:
-  azurestorageaccountname: <TU_CUENTA_DE_ALMACENAMIENTO>
-  azurestorageaccountkey: <LLAVE_DE_LA_CUENTA>
----
+# El Secret azure-files-secret está en secrets.yaml.
 apiVersion: v1
 kind: PersistentVolume
 metadata:
