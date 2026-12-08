@@ -1,0 +1,281 @@
+package com.tienda.articulos;
+
+import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.equalToJson;
+import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import com.github.tomakehurst.wiremock.WireMockServer;
+import com.github.tomakehurst.wiremock.client.WireMock;
+import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.net.ServerSocket;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.Base64;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import org.glassfish.grizzly.http.server.HttpServer;
+import org.glassfish.jersey.grizzly2.httpserver.GrizzlyHttpServerFactory;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.testcontainers.containers.MySQLContainer;
+
+/** Seam único: la API HTTP del servicio sobre MySQL real; usuarios y compras se simulan con WireMock. */
+class ArticulosApiTest {
+
+    static final String TOKEN = "tokenValido0123456789";
+    static final byte[] FOTO_1 = {1, 2, 3, 4};
+    static final byte[] FOTO_2 = {9, 8, 7};
+
+    static MySQLContainer<?> mysql;
+    static WireMockServer usuarios;
+    static WireMockServer compras;
+    static HttpServer server;
+    static String baseUrl;
+    static final HttpClient http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
+
+    @BeforeAll
+    static void arranca() throws IOException {
+        mysql = new MySQLContainer<>("mysql:8.0")
+                .withUsername("root")
+                .withInitScript("sql/articulos.sql");
+        mysql.start();
+        usuarios = new WireMockServer(WireMockConfiguration.options().dynamicPort());
+        usuarios.start();
+        compras = new WireMockServer(WireMockConfiguration.options().dynamicPort());
+        compras.start();
+        Config config = new Config(mysql.getHost(), mysql.getMappedPort(3306), "t92016630426bdga", "root",
+                mysql.getPassword(), false, "http://localhost:" + usuarios.port(), "http://localhost:" + compras.port());
+        int puerto;
+        try (ServerSocket socket = new ServerSocket(0)) {
+            puerto = socket.getLocalPort();
+        }
+        baseUrl = "http://localhost:" + puerto;
+        server = GrizzlyHttpServerFactory.createHttpServer(URI.create(baseUrl), new ArticulosApplication(config));
+    }
+
+    @AfterAll
+    static void detiene() {
+        if (server != null) server.shutdownNow();
+        if (usuarios != null) usuarios.stop();
+        if (compras != null) compras.stop();
+        if (mysql != null) mysql.stop();
+    }
+
+    @BeforeEach
+    void preparaEscenario() throws SQLException {
+        try (Connection c = conexion(); Statement s = c.createStatement()) {
+            s.execute("DELETE FROM fotos_articulos");
+            s.execute("DELETE FROM stock");
+        }
+        usuarios.resetAll();
+        usuarios.stubFor(WireMock.post(urlEqualTo("/usuarios/valida_token"))
+                .willReturn(aResponse().withStatus(401)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("{\"mensaje\":\"Token ausente o inválido\"}")));
+        usuarios.stubFor(WireMock.post(urlEqualTo("/usuarios/valida_token"))
+                .withHeader("Authorization", WireMock.equalTo("Bearer " + TOKEN))
+                .willReturn(aResponse().withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("{\"id_usuario\":7,\"email\":\"ana@correo.com\"}")));
+        compras.resetAll();
+        compras.stubFor(WireMock.post(urlEqualTo("/compras/alta_articulo"))
+                .willReturn(aResponse().withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("{\"mensaje\":\"OK\"}")));
+    }
+
+    static Connection conexion() throws SQLException {
+        return DriverManager.getConnection(
+                "jdbc:mysql://" + mysql.getHost() + ":" + mysql.getMappedPort(3306) + "/t92016630426bdga",
+                "root", mysql.getPassword());
+    }
+
+    static int cuenta(String tabla) throws SQLException {
+        try (Connection c = conexion(); Statement s = c.createStatement()) {
+            ResultSet rs = s.executeQuery("SELECT COUNT(*) FROM " + tabla);
+            rs.next();
+            return rs.getInt(1);
+        }
+    }
+
+    static String mensaje(HttpResponse<String> r) {
+        return Json.lee(r.body()).get("mensaje").asText();
+    }
+
+    static String b64(byte[] bytes) {
+        return Base64.getEncoder().encodeToString(bytes);
+    }
+
+    static Map<String, Object> articulo() {
+        Map<String, Object> m = new HashMap<>();
+        m.put("nombre", "Teclado");
+        m.put("descripcion", "Teclado mecánico");
+        m.put("precio", new BigDecimal("1299.50"));
+        m.put("cantidad", 15);
+        m.put("fotos", List.of(b64(FOTO_1), b64(FOTO_2)));
+        return m;
+    }
+
+    @Test
+    void altaGuardaArticuloYFotosEInvocaComprasConElIdGenerado() throws Exception {
+        HttpResponse<String> r = post("/articulos/alta_articulo", TOKEN, articulo());
+
+        assertEquals(200, r.statusCode());
+        assertEquals("OK", mensaje(r));
+        long id;
+        try (Connection c = conexion(); Statement s = c.createStatement()) {
+            ResultSet rs = s.executeQuery("SELECT id_articulo, nombre, descripcion, precio FROM stock");
+            rs.next();
+            id = rs.getLong("id_articulo");
+            assertEquals("Teclado", rs.getString("nombre"));
+            assertEquals("Teclado mecánico", rs.getString("descripcion"));
+            assertEquals(new BigDecimal("1299.50"), rs.getBigDecimal("precio"));
+            ResultSet fotos = s.executeQuery("SELECT foto FROM fotos_articulos WHERE id_articulo = " + id
+                    + " ORDER BY id_foto");
+            fotos.next();
+            assertArrayEquals(FOTO_1, fotos.getBytes(1));
+            fotos.next();
+            assertArrayEquals(FOTO_2, fotos.getBytes(1));
+        }
+        compras.verify(1, postRequestedFor(urlEqualTo("/compras/alta_articulo"))
+                .withRequestBody(equalToJson("{\"id_articulo\":" + id + ",\"cantidad\":15}")));
+    }
+
+    @Test
+    void siComprasFallaHaceRollbackYDevuelve400ConSuMensaje() throws Exception {
+        compras.stubFor(WireMock.post(urlEqualTo("/compras/alta_articulo"))
+                .willReturn(aResponse().withStatus(400)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("{\"mensaje\":\"El artículo ya tiene Existencias registradas\"}")));
+
+        HttpResponse<String> r = post("/articulos/alta_articulo", TOKEN, articulo());
+
+        assertEquals(400, r.statusCode());
+        assertEquals("El artículo ya tiene Existencias registradas", mensaje(r));
+        assertEquals(0, cuenta("stock"));
+        assertEquals(0, cuenta("fotos_articulos"));
+    }
+
+    @Test
+    void siComprasRespondeConErrorInternoTambienHaceRollbackYDevuelve400() throws Exception {
+        compras.stubFor(WireMock.post(urlEqualTo("/compras/alta_articulo"))
+                .willReturn(aResponse().withStatus(500)));
+
+        HttpResponse<String> r = post("/articulos/alta_articulo", TOKEN, articulo());
+
+        assertEquals(400, r.statusCode());
+        assertEquals(0, cuenta("stock"));
+        assertEquals(0, cuenta("fotos_articulos"));
+    }
+
+    @Test
+    void siComprasEstaCaidoHaceRollbackYDevuelve400() throws Exception {
+        compras.stop();
+        try {
+            HttpResponse<String> r = post("/articulos/alta_articulo", TOKEN, articulo());
+
+            assertEquals(400, r.statusCode());
+            assertEquals(0, cuenta("stock"));
+            assertEquals(0, cuenta("fotos_articulos"));
+        } finally {
+            compras.start();
+        }
+    }
+
+    @Test
+    void sinTokenOTokenInvalidoDevuelve401SinTocarLaBaseNiCompras() throws Exception {
+        assertEquals(401, post("/articulos/alta_articulo", null, articulo()).statusCode());
+        assertEquals(401, post("/articulos/alta_articulo", "tokenInvalido", articulo()).statusCode());
+
+        assertEquals(0, cuenta("stock"));
+        compras.verify(0, postRequestedFor(urlEqualTo("/compras/alta_articulo")));
+    }
+
+    @Test
+    void camposFaltantesDevuelve400IndicandoCualesSinGuardarNada() throws Exception {
+        Map<String, Object> cuerpo = articulo();
+        cuerpo.remove("nombre");
+        cuerpo.remove("fotos");
+
+        HttpResponse<String> r = post("/articulos/alta_articulo", TOKEN, cuerpo);
+
+        assertEquals(400, r.statusCode());
+        assertEquals("Faltan campos obligatorios: nombre, fotos", mensaje(r));
+        assertEquals(0, cuenta("stock"));
+        compras.verify(0, postRequestedFor(urlEqualTo("/compras/alta_articulo")));
+    }
+
+    @Test
+    void valoresInvalidosDevuelven400() throws Exception {
+        Map<String, Object> precioNegativo = articulo();
+        precioNegativo.put("precio", -1);
+        assertEquals("precio no puede ser negativo", mensaje(post("/articulos/alta_articulo", TOKEN, precioNegativo)));
+
+        Map<String, Object> tresDecimales = articulo();
+        tresDecimales.put("precio", new BigDecimal("10.123"));
+        assertEquals("precio debe tener máximo dos decimales",
+                mensaje(post("/articulos/alta_articulo", TOKEN, tresDecimales)));
+
+        Map<String, Object> cantidadNegativa = articulo();
+        cantidadNegativa.put("cantidad", -3);
+        assertEquals("cantidad no puede ser negativa",
+                mensaje(post("/articulos/alta_articulo", TOKEN, cantidadNegativa)));
+
+        Map<String, Object> fotoMala = articulo();
+        fotoMala.put("fotos", List.of("%%%no-es-base64"));
+        HttpResponse<String> r = post("/articulos/alta_articulo", TOKEN, fotoMala);
+        assertEquals(400, r.statusCode());
+        assertEquals("Las fotos deben estar en Base64 válido", mensaje(r));
+
+        assertEquals(0, cuenta("stock"));
+    }
+
+    @Test
+    void cuerpoQueNoEsJsonDevuelve400() throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/articulos/alta_articulo"))
+                .header("Content-Type", "application/json")
+                .header("Authorization", "Bearer " + TOKEN)
+                .POST(HttpRequest.BodyPublishers.ofString("{no es json"))
+                .build();
+
+        HttpResponse<String> r = http.send(request, HttpResponse.BodyHandlers.ofString());
+
+        assertEquals(400, r.statusCode());
+    }
+
+    @Test
+    void siUsuariosFallaDevuelve500SinDetallesInternos() throws Exception {
+        usuarios.stubFor(WireMock.post(urlEqualTo("/usuarios/valida_token"))
+                .withHeader("Authorization", WireMock.equalTo("Bearer " + TOKEN))
+                .atPriority(1)
+                .willReturn(aResponse().withStatus(503)));
+
+        HttpResponse<String> r = post("/articulos/alta_articulo", TOKEN, articulo());
+
+        assertEquals(500, r.statusCode());
+        assertEquals("Error interno del servidor", mensaje(r));
+    }
+
+    static HttpResponse<String> post(String ruta, String token, Map<String, ?> cuerpo) throws Exception {
+        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(baseUrl + ruta))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(Json.escribe(new HashMap<>(cuerpo))));
+        if (token != null) b.header("Authorization", "Bearer " + token);
+        return http.send(b.build(), HttpResponse.BodyHandlers.ofString());
+    }
+}
