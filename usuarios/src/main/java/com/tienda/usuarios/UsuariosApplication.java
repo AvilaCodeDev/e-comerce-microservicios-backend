@@ -19,7 +19,7 @@ public class UsuariosApplication extends ResourceConfig {
         register(JacksonFeature.withoutExceptionMappers());
         register(JsonConfig.class);
         register(ErroresMapper.class);
-        register(new UsuariosResource(new UsuarioRepository(db)));
+        register(new UsuariosResource(new UsuarioRepository(db), new ComprasClient(config.comprasUrl())));
         register(new ContainerLifecycleListener() {
             @Override
             public void onStartup(Container container) {}

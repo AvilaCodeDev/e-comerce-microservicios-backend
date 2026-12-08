@@ -172,6 +172,24 @@ public class UsuarioRepository {
         }
     }
 
+    /** Borra la foto y luego el registro del usuario en una sola transacción. */
+    public void elimina(long idUsuario) throws SQLException {
+        try (Connection c = db.conexion()) {
+            c.setAutoCommit(false);
+            try {
+                borraFotos(c, idUsuario);
+                try (PreparedStatement ps = c.prepareStatement("DELETE FROM usuarios WHERE id = ?")) {
+                    ps.setLong(1, idUsuario);
+                    ps.executeUpdate();
+                }
+                c.commit();
+            } catch (SQLException | RuntimeException e) {
+                c.rollback();
+                throw e;
+            }
+        }
+    }
+
     private void borraFotos(Connection c, long idUsuario) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement("DELETE FROM fotos_usuarios WHERE id_usuario = ?")) {
             ps.setLong(1, idUsuario);
