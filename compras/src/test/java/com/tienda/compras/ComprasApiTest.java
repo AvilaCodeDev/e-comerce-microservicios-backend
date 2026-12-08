@@ -39,7 +39,10 @@ class ComprasApiTest {
     static final String TOKEN = "tokenValido0123456789";
 
     static MySQLContainer<?> mysql;
+    static final String TOKEN_OTRO = "tokenOtroUsuario012345";
+
     static WireMockServer usuarios;
+    static WireMockServer articulos;
     static HttpServer server;
     static String baseUrl;
     static final HttpClient http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
@@ -52,8 +55,11 @@ class ComprasApiTest {
         mysql.start();
         usuarios = new WireMockServer(WireMockConfiguration.options().dynamicPort());
         usuarios.start();
+        articulos = new WireMockServer(WireMockConfiguration.options().dynamicPort());
+        articulos.start();
         Config config = new Config(mysql.getHost(), mysql.getMappedPort(3306),
-                "t92016630426bdgc", "root", mysql.getPassword(), false, "http://localhost:" + usuarios.port());
+                "t92016630426bdgc", "root", mysql.getPassword(), false, "http://localhost:" + usuarios.port(),
+                "http://localhost:" + articulos.port());
         int puerto;
         try (ServerSocket socket = new ServerSocket(0)) {
             puerto = socket.getLocalPort();
@@ -66,6 +72,7 @@ class ComprasApiTest {
     static void detiene() {
         if (server != null) server.shutdownNow();
         if (usuarios != null) usuarios.stop();
+        if (articulos != null) articulos.stop();
         if (mysql != null) mysql.stop();
     }
 
@@ -77,6 +84,7 @@ class ComprasApiTest {
         }
         usuarios.resetAll();
         usuarios.stubFor(WireMock.post(urlEqualTo("/usuarios/valida_token"))
+                .atPriority(10)
                 .willReturn(aResponse().withStatus(401)
                         .withHeader("Content-Type", "application/json")
                         .withBody("{\"mensaje\":\"Token ausente o inválido\"}")));
@@ -85,6 +93,219 @@ class ComprasApiTest {
                 .willReturn(aResponse().withStatus(200)
                         .withHeader("Content-Type", "application/json")
                         .withBody("{\"id_usuario\":7,\"email\":\"ana@correo.com\"}")));
+        usuarios.stubFor(WireMock.post(urlEqualTo("/usuarios/valida_token"))
+                .withHeader("Authorization", equalTo("Bearer " + TOKEN_OTRO))
+                .willReturn(aResponse().withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("{\"id_usuario\":8,\"email\":\"beto@correo.com\"}")));
+        articulos.resetAll();
+    }
+
+    /** Simula articulos/consulta_articulo (con una foto, como el servicio real) para un Artículo. */
+    static void stubArticulo(long id, String nombre, String precio) {
+        articulos.stubFor(WireMock.post(urlEqualTo("/articulos/consulta_articulo"))
+                .withRequestBody(WireMock.equalToJson("{\"id_articulo\":" + id + "}"))
+                .willReturn(aResponse().withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("{\"id_articulo\":" + id + ",\"nombre\":\"" + nombre + "\",\"descripcion\":\"d\","
+                                + "\"precio\":" + precio + ",\"fotos\":[{\"id_foto\":1,\"foto\":\"QUJD\"}]}")));
+    }
+
+    static Integer cantidadEnCarrito(long idUsuario, long idArticulo) throws SQLException {
+        try (Connection c = conexion(); Statement s = c.createStatement()) {
+            ResultSet rs = s.executeQuery("SELECT cantidad FROM carrito_compra WHERE id_usuario = " + idUsuario
+                    + " AND id_articulo = " + idArticulo);
+            return rs.next() ? rs.getInt(1) : null;
+        }
+    }
+
+    static void conExistencias(long id, int cantidad) throws Exception {
+        assertEquals(200, post("/compras/alta_articulo", null, Map.of("id_articulo", id, "cantidad", cantidad)).statusCode());
+    }
+
+    @Test
+    void agregaAlCarritoGuardaLaCantidadSinDescontarExistencias() throws Exception {
+        conExistencias(50, 10);
+
+        HttpResponse<String> r = post("/compras/agrega_al_carrito", TOKEN, Map.of("id_articulo", 50, "cantidad", 4));
+
+        assertEquals(200, r.statusCode());
+        assertEquals("OK", mensaje(r));
+        assertEquals(4, cantidadEnCarrito(7, 50));
+        assertEquals(10, existenciasEnBase(50));
+    }
+
+    @Test
+    void agregarMasQueLasExistenciasDevuelve400ConMensaje() throws Exception {
+        conExistencias(51, 3);
+
+        HttpResponse<String> r = post("/compras/agrega_al_carrito", TOKEN, Map.of("id_articulo", 51, "cantidad", 4));
+
+        assertEquals(400, r.statusCode());
+        assertEquals("La cantidad solicitada excede las Existencias disponibles (3)", mensaje(r));
+        assertEquals(null, cantidadEnCarrito(7, 51));
+    }
+
+    @Test
+    void agregarElMismoArticuloSumaCantidadesYValidaElTotal() throws Exception {
+        conExistencias(52, 5);
+        assertEquals(200, post("/compras/agrega_al_carrito", TOKEN, Map.of("id_articulo", 52, "cantidad", 3)).statusCode());
+
+        assertEquals(200, post("/compras/agrega_al_carrito", TOKEN, Map.of("id_articulo", 52, "cantidad", 2)).statusCode());
+        assertEquals(5, cantidadEnCarrito(7, 52));
+
+        HttpResponse<String> excede = post("/compras/agrega_al_carrito", TOKEN, Map.of("id_articulo", 52, "cantidad", 1));
+        assertEquals(400, excede.statusCode());
+        assertEquals(5, cantidadEnCarrito(7, 52));
+    }
+
+    @Test
+    void agregarConDatosInvalidosDevuelve400() throws Exception {
+        conExistencias(53, 5);
+
+        HttpResponse<String> sinCantidad = post("/compras/agrega_al_carrito", TOKEN, Map.of("id_articulo", 53));
+        assertEquals(400, sinCantidad.statusCode());
+        assertEquals("Faltan campos obligatorios: cantidad", mensaje(sinCantidad));
+
+        HttpResponse<String> sinId = post("/compras/agrega_al_carrito", TOKEN, Map.of("cantidad", 1));
+        assertEquals(400, sinId.statusCode());
+        assertEquals("Faltan campos obligatorios: id_articulo", mensaje(sinId));
+
+        HttpResponse<String> cero = post("/compras/agrega_al_carrito", TOKEN, Map.of("id_articulo", 53, "cantidad", 0));
+        assertEquals(400, cero.statusCode());
+        assertEquals("cantidad debe ser mayor a 0", mensaje(cero));
+
+        HttpResponse<String> inexistente = post("/compras/agrega_al_carrito", TOKEN, Map.of("id_articulo", 997, "cantidad", 1));
+        assertEquals(400, inexistente.statusCode());
+        assertEquals("El artículo no tiene Existencias registradas", mensaje(inexistente));
+    }
+
+    @Test
+    void verCarritoMuestraNombrePrecioYCantidadConsultandoArticulos() throws Exception {
+        conExistencias(60, 10);
+        conExistencias(61, 10);
+        stubArticulo(60, "Teclado", "199.50");
+        stubArticulo(61, "Mouse", "80.00");
+        post("/compras/agrega_al_carrito", TOKEN, Map.of("id_articulo", 60, "cantidad", 2));
+        post("/compras/agrega_al_carrito", TOKEN, Map.of("id_articulo", 61, "cantidad", 1));
+
+        HttpResponse<String> r = post("/compras/ver_carrito", TOKEN, Map.of());
+
+        assertEquals(200, r.statusCode());
+        var lista = Json.lee(r.body()).get("articulos");
+        assertEquals(2, lista.size());
+        assertEquals(60, lista.get(0).get("id_articulo").asInt());
+        assertEquals("Teclado", lista.get(0).get("nombre").asText());
+        assertEquals(0, new java.math.BigDecimal("199.50").compareTo(lista.get(0).get("precio").decimalValue()));
+        assertEquals(2, lista.get(0).get("cantidad").asInt());
+        assertEquals("Mouse", lista.get(1).get("nombre").asText());
+        assertEquals(1, lista.get(1).get("cantidad").asInt());
+        assertFalse(r.body().contains("QUJD"), "el Carrito no incluye las fotos");
+        articulos.verify(WireMock.postRequestedFor(urlEqualTo("/articulos/consulta_articulo"))
+                .withHeader("Authorization", equalTo("Bearer " + TOKEN)));
+    }
+
+    @Test
+    void verCarritoVacioDevuelveListaVacia() throws Exception {
+        HttpResponse<String> r = post("/compras/ver_carrito", TOKEN, Map.of());
+
+        assertEquals(200, r.statusCode());
+        assertEquals(0, Json.lee(r.body()).get("articulos").size());
+    }
+
+    @Test
+    void verCarritoConArticulosCaidoDevuelve500() throws Exception {
+        conExistencias(62, 10);
+        post("/compras/agrega_al_carrito", TOKEN, Map.of("id_articulo", 62, "cantidad", 1));
+        articulos.stubFor(WireMock.post(urlEqualTo("/articulos/consulta_articulo")).willReturn(aResponse().withStatus(503)));
+
+        HttpResponse<String> r = post("/compras/ver_carrito", TOKEN, Map.of());
+
+        assertEquals(500, r.statusCode());
+        assertEquals("Error interno del servidor", mensaje(r));
+    }
+
+    @Test
+    void quitaUnArticuloDelCarrito() throws Exception {
+        conExistencias(70, 10);
+        conExistencias(71, 10);
+        post("/compras/agrega_al_carrito", TOKEN, Map.of("id_articulo", 70, "cantidad", 1));
+        post("/compras/agrega_al_carrito", TOKEN, Map.of("id_articulo", 71, "cantidad", 1));
+
+        HttpResponse<String> r = post("/compras/quita_del_carrito", TOKEN, Map.of("id_articulo", 70));
+
+        assertEquals(200, r.statusCode());
+        assertEquals("OK", mensaje(r));
+        assertEquals(null, cantidadEnCarrito(7, 70));
+        assertEquals(1, cantidadEnCarrito(7, 71));
+    }
+
+    @Test
+    void quitarUnArticuloQueNoEstaEnElCarritoDevuelve400() throws Exception {
+        HttpResponse<String> r = post("/compras/quita_del_carrito", TOKEN, Map.of("id_articulo", 72));
+
+        assertEquals(400, r.statusCode());
+        assertEquals("El artículo no está en el Carrito", mensaje(r));
+    }
+
+    @Test
+    void vaciaElCarritoSoloDelUsuarioDelToken() throws Exception {
+        conExistencias(80, 10);
+        conExistencias(81, 10);
+        post("/compras/agrega_al_carrito", TOKEN, Map.of("id_articulo", 80, "cantidad", 1));
+        post("/compras/agrega_al_carrito", TOKEN, Map.of("id_articulo", 81, "cantidad", 2));
+        post("/compras/agrega_al_carrito", TOKEN_OTRO, Map.of("id_articulo", 80, "cantidad", 3));
+
+        HttpResponse<String> r = post("/compras/vacia_carrito", TOKEN, Map.of());
+
+        assertEquals(200, r.statusCode());
+        assertEquals("OK", mensaje(r));
+        assertEquals(null, cantidadEnCarrito(7, 80));
+        assertEquals(null, cantidadEnCarrito(7, 81));
+        assertEquals(3, cantidadEnCarrito(8, 80));
+    }
+
+    @Test
+    void cadaUsuarioSoloVeYModificaSuPropioCarrito() throws Exception {
+        conExistencias(90, 10);
+        stubArticulo(90, "Monitor", "1500.00");
+        post("/compras/agrega_al_carrito", TOKEN, Map.of("id_articulo", 90, "cantidad", 2));
+
+        HttpResponse<String> ajeno = post("/compras/ver_carrito", TOKEN_OTRO, Map.of());
+        assertEquals(200, ajeno.statusCode());
+        assertEquals(0, Json.lee(ajeno.body()).get("articulos").size());
+
+        // El id de usuario del cuerpo se ignora: el dueño es siempre el del token.
+        HttpResponse<String> intento = post("/compras/quita_del_carrito", TOKEN_OTRO, Map.of("id_articulo", 90, "id_usuario", 7));
+        assertEquals(400, intento.statusCode());
+        post("/compras/vacia_carrito", TOKEN_OTRO, Map.of("id_usuario", 7));
+        assertEquals(2, cantidadEnCarrito(7, 90));
+    }
+
+    @Test
+    void vaciaCarritoUsuarioEsInternoYNoPideToken() throws Exception {
+        conExistencias(91, 10);
+        post("/compras/agrega_al_carrito", TOKEN, Map.of("id_articulo", 91, "cantidad", 2));
+        post("/compras/agrega_al_carrito", TOKEN_OTRO, Map.of("id_articulo", 91, "cantidad", 1));
+
+        HttpResponse<String> r = post("/compras/vacia_carrito_usuario", null, Map.of("id_usuario", 7));
+
+        assertEquals(200, r.statusCode());
+        assertEquals("OK", mensaje(r));
+        assertEquals(null, cantidadEnCarrito(7, 91));
+        assertEquals(1, cantidadEnCarrito(8, 91));
+        assertEquals(400, post("/compras/vacia_carrito_usuario", null, Map.of()).statusCode());
+    }
+
+    @Test
+    void operacionesDelCarritoSinTokenOInvalidoDevuelven401() throws Exception {
+        for (String operacion : new String[] {"agrega_al_carrito", "ver_carrito", "quita_del_carrito", "vacia_carrito"}) {
+            for (String token : new String[] {null, "tokenInvalido"}) {
+                HttpResponse<String> r = post("/compras/" + operacion, token, Map.of("id_articulo", 1, "cantidad", 1));
+                assertEquals(401, r.statusCode(), operacion);
+                assertEquals("Token ausente o inválido", mensaje(r));
+            }
+        }
     }
 
     static Connection conexion() throws SQLException {
