@@ -283,6 +283,63 @@ class ComprasApiTest {
     }
 
     @Test
+    void finalizaCompraDescuentaExistenciasYVaciaElCarrito() throws Exception {
+        conExistencias(100, 10);
+        conExistencias(101, 5);
+        post("/compras/agrega_al_carrito", TOKEN, Map.of("id_articulo", 100, "cantidad", 4));
+        post("/compras/agrega_al_carrito", TOKEN, Map.of("id_articulo", 101, "cantidad", 5));
+        post("/compras/agrega_al_carrito", TOKEN_OTRO, Map.of("id_articulo", 100, "cantidad", 1));
+
+        HttpResponse<String> r = post("/compras/finaliza_compra", TOKEN, Map.of());
+
+        assertEquals(200, r.statusCode());
+        assertEquals("OK", mensaje(r));
+        assertEquals(6, existenciasEnBase(100));
+        assertEquals(0, existenciasEnBase(101));
+        assertEquals(null, cantidadEnCarrito(7, 100));
+        assertEquals(null, cantidadEnCarrito(7, 101));
+        assertEquals(1, cantidadEnCarrito(8, 100));
+    }
+
+    @Test
+    void finalizaCompraSinExistenciasSuficientesDevuelve400YNoCambiaNada() throws Exception {
+        conExistencias(110, 10);
+        conExistencias(111, 5);
+        post("/compras/agrega_al_carrito", TOKEN, Map.of("id_articulo", 110, "cantidad", 4));
+        post("/compras/agrega_al_carrito", TOKEN, Map.of("id_articulo", 111, "cantidad", 5));
+        // El inventario real baja después de agregar al Carrito.
+        post("/compras/ajusta_existencias", TOKEN, Map.of("id_articulo", 111, "cantidad", 2));
+
+        HttpResponse<String> r = post("/compras/finaliza_compra", TOKEN, Map.of());
+
+        assertEquals(400, r.statusCode());
+        assertTrue(mensaje(r).contains("111"));
+        assertEquals(10, existenciasEnBase(110));
+        assertEquals(2, existenciasEnBase(111));
+        assertEquals(4, cantidadEnCarrito(7, 110));
+        assertEquals(5, cantidadEnCarrito(7, 111));
+    }
+
+    @Test
+    void finalizaCompraConCarritoVacioDevuelve400ConMensaje() throws Exception {
+        HttpResponse<String> r = post("/compras/finaliza_compra", TOKEN, Map.of());
+
+        assertEquals(400, r.statusCode());
+        assertEquals("El Carrito está vacío", mensaje(r));
+    }
+
+    @Test
+    void finalizaCompraSinTokenOInvalidoDevuelve401() throws Exception {
+        conExistencias(120, 3);
+        post("/compras/agrega_al_carrito", TOKEN, Map.of("id_articulo", 120, "cantidad", 1));
+
+        assertEquals(401, post("/compras/finaliza_compra", null, Map.of()).statusCode());
+        assertEquals(401, post("/compras/finaliza_compra", "tokenInvalido", Map.of()).statusCode());
+        assertEquals(3, existenciasEnBase(120));
+        assertEquals(1, cantidadEnCarrito(7, 120));
+    }
+
+    @Test
     void vaciaCarritoUsuarioEsInternoYNoPideToken() throws Exception {
         conExistencias(91, 10);
         post("/compras/agrega_al_carrito", TOKEN, Map.of("id_articulo", 91, "cantidad", 2));

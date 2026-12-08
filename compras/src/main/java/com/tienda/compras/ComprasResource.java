@@ -117,6 +117,13 @@ public class ComprasResource {
         return Mensaje.OK;
     }
 
+    @POST
+    @Path("finaliza_compra")
+    public Mensaje finalizaCompra(@HeaderParam("Authorization") String authorization) throws SQLException {
+        carrito.finalizaCompra(autentica(authorization));
+        return Mensaje.OK;
+    }
+
     /** Operación interna para el servicio de usuarios (baja de cuenta): no se expone en el gateway ni pide token. */
     @POST
     @Path("vacia_carrito_usuario")

@@ -79,6 +79,51 @@ public class CarritoRepository {
         }
     }
 
+    /** Todo o nada: valida las Existencias de cada renglón, las descuenta y vacía el Carrito en una transacción. */
+    public void finalizaCompra(long idUsuario) throws SQLException {
+        try (Connection c = db.conexion()) {
+            c.setAutoCommit(false);
+            try {
+                List<Renglon> renglones = renglonesBloqueados(c, idUsuario);
+                if (renglones.isEmpty()) throw ApiException.solicitudInvalida("El Carrito está vacío");
+                // Orden por id_articulo: evita interbloqueos entre Compras concurrentes.
+                for (Renglon r : renglones) {
+                    int disponibles = existencias(c, r.idArticulo());
+                    if (r.cantidad() > disponibles) {
+                        throw ApiException.solicitudInvalida("Existencias insuficientes del artículo " + r.idArticulo()
+                                + " (disponibles: " + disponibles + ")");
+                    }
+                    try (PreparedStatement ps = c.prepareStatement(
+                            "UPDATE stock SET cantidad = cantidad - ? WHERE id_articulo = ?")) {
+                        ps.setInt(1, r.cantidad());
+                        ps.setLong(2, r.idArticulo());
+                        ps.executeUpdate();
+                    }
+                }
+                try (PreparedStatement ps = c.prepareStatement("DELETE FROM carrito_compra WHERE id_usuario = ?")) {
+                    ps.setLong(1, idUsuario);
+                    ps.executeUpdate();
+                }
+                c.commit();
+            } catch (SQLException | RuntimeException e) {
+                c.rollback();
+                throw e;
+            }
+        }
+    }
+
+    private static List<Renglon> renglonesBloqueados(Connection c, long idUsuario) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT id_articulo, cantidad FROM carrito_compra WHERE id_usuario = ? ORDER BY id_articulo FOR UPDATE")) {
+            ps.setLong(1, idUsuario);
+            try (ResultSet rs = ps.executeQuery()) {
+                List<Renglon> renglones = new ArrayList<>();
+                while (rs.next()) renglones.add(new Renglon(rs.getLong(1), rs.getInt(2)));
+                return renglones;
+            }
+        }
+    }
+
     private static int existencias(Connection c, long idArticulo) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement("SELECT cantidad FROM stock WHERE id_articulo = ? FOR UPDATE")) {
             ps.setLong(1, idArticulo);
