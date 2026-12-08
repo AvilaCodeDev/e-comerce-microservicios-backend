@@ -1,10 +1,17 @@
 package com.tienda.usuarios;
 
+import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.github.tomakehurst.wiremock.WireMockServer;
+import com.github.tomakehurst.wiremock.client.WireMock;
+import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
+import com.github.tomakehurst.wiremock.http.Fault;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.net.URI;
@@ -27,10 +34,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.MySQLContainer;
 
-/** Seam único: la API HTTP del servicio sobre un MySQL real en Testcontainers. */
+/** Seam único: la API HTTP del servicio sobre MySQL real; el servicio de compras se simula con WireMock. */
 class UsuariosApiTest {
 
     static MySQLContainer<?> mysql;
+    static WireMockServer compras;
     static HttpServer server;
     static String baseUrl;
     static final HttpClient http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
@@ -41,8 +49,10 @@ class UsuariosApiTest {
                 .withUsername("root")
                 .withInitScript("sql/usuarios.sql");
         mysql.start();
+        compras = new WireMockServer(WireMockConfiguration.options().dynamicPort());
+        compras.start();
         Config config = new Config(mysql.getHost(), mysql.getMappedPort(3306),
-                "t92016630426bdgu", "root", mysql.getPassword(), false);
+                "t92016630426bdgu", "root", mysql.getPassword(), false, "http://localhost:" + compras.port());
         int puerto;
         try (ServerSocket socket = new ServerSocket(0)) {
             puerto = socket.getLocalPort();
@@ -54,6 +64,7 @@ class UsuariosApiTest {
     @AfterAll
     static void detiene() {
         if (server != null) server.shutdownNow();
+        if (compras != null) compras.stop();
         if (mysql != null) mysql.stop();
     }
 
@@ -62,6 +73,30 @@ class UsuariosApiTest {
         try (Connection c = conexion(); Statement s = c.createStatement()) {
             s.execute("DELETE FROM fotos_usuarios");
             s.execute("DELETE FROM usuarios");
+        }
+        compras.resetAll();
+    }
+
+    static void comprasVaciaCarritoBien() {
+        compras.stubFor(WireMock.post(urlEqualTo("/compras/vacia_carrito_usuario"))
+                .willReturn(aResponse().withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("{\"mensaje\":\"OK\"}")));
+    }
+
+    static int usuariosEnBase(String email) throws SQLException {
+        try (Connection c = conexion(); Statement s = c.createStatement()) {
+            ResultSet rs = s.executeQuery("SELECT COUNT(*) FROM usuarios WHERE email = '" + email + "'");
+            rs.next();
+            return rs.getInt(1);
+        }
+    }
+
+    static int fotosEnBase() throws SQLException {
+        try (Connection c = conexion(); Statement s = c.createStatement()) {
+            ResultSet rs = s.executeQuery("SELECT COUNT(*) FROM fotos_usuarios");
+            rs.next();
+            return rs.getInt(1);
         }
     }
 
@@ -441,6 +476,89 @@ class UsuariosApiTest {
     void cambiarOQuitarFotoSinTokenDevuelve401() throws Exception {
         assertEquals(401, post("/usuarios/modifica_foto", null, Map.of("foto", "AQ==")).statusCode());
         assertEquals(401, post("/usuarios/elimina_foto", "inventado", Map.of()).statusCode());
+    }
+
+    @Test
+    void eliminaUsuarioVaciaElCarritoYBorraFotoYRegistro() throws Exception {
+        comprasVaciaCarritoBien();
+        Map<String, Object> cuerpo = usuario("baja@correo.com");
+        cuerpo.put("foto", Base64.getEncoder().encodeToString(new byte[] {1, 2, 3}));
+        assertEquals(200, post("/usuarios/alta_usuario", null, cuerpo).statusCode());
+        post("/usuarios/alta_usuario", null, usuario("queda@correo.com"));
+        String token = loguea("baja@correo.com");
+        long id = Json.lee(post("/usuarios/valida_token", token, Map.of()).body()).get("id_usuario").asLong();
+
+        HttpResponse<String> r = post("/usuarios/elimina_usuario", token, Map.of());
+
+        assertEquals(200, r.statusCode());
+        assertEquals("OK", mensaje(r));
+        assertEquals(0, usuariosEnBase("baja@correo.com"));
+        assertEquals(1, usuariosEnBase("queda@correo.com"));
+        assertEquals(0, fotosEnBase());
+        compras.verify(1, postRequestedFor(urlEqualTo("/compras/vacia_carrito_usuario"))
+                .withRequestBody(WireMock.equalToJson("{\"id_usuario\":" + id + "}")));
+        assertEquals(401, post("/usuarios/consulta_usuario", token, Map.of()).statusCode());
+    }
+
+    @Test
+    void eliminaUsuarioConComprasRechazandoNoBorraNadaYDevuelveElError() throws Exception {
+        compras.stubFor(WireMock.post(urlEqualTo("/compras/vacia_carrito_usuario"))
+                .willReturn(aResponse().withStatus(400)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("{\"mensaje\":\"No se pudo vaciar el Carrito\"}")));
+        Map<String, Object> cuerpo = usuario("firme@correo.com");
+        cuerpo.put("foto", Base64.getEncoder().encodeToString(new byte[] {9}));
+        post("/usuarios/alta_usuario", null, cuerpo);
+        String token = loguea("firme@correo.com");
+
+        HttpResponse<String> r = post("/usuarios/elimina_usuario", token, Map.of());
+
+        assertEquals(400, r.statusCode());
+        assertEquals("No se pudo vaciar el Carrito", mensaje(r));
+        assertEquals(1, usuariosEnBase("firme@correo.com"));
+        assertEquals(1, fotosEnBase());
+        assertEquals(200, post("/usuarios/consulta_usuario", token, Map.of()).statusCode());
+    }
+
+    @Test
+    void eliminaUsuarioConComprasCaidoNoBorraNada() throws Exception {
+        compras.stubFor(WireMock.post(urlEqualTo("/compras/vacia_carrito_usuario"))
+                .willReturn(aResponse().withFault(Fault.CONNECTION_RESET_BY_PEER)));
+        post("/usuarios/alta_usuario", null, usuario("caido@correo.com"));
+        String token = loguea("caido@correo.com");
+
+        HttpResponse<String> r = post("/usuarios/elimina_usuario", token, Map.of());
+
+        assertEquals(400, r.statusCode());
+        assertEquals(1, usuariosEnBase("caido@correo.com"));
+    }
+
+    @Test
+    void eliminaUsuarioSoloAplicaAlDuenioDelToken() throws Exception {
+        comprasVaciaCarritoBien();
+        post("/usuarios/alta_usuario", null, usuario("a@correo.com"));
+        post("/usuarios/alta_usuario", null, usuario("b@correo.com"));
+        String tokenA = loguea("a@correo.com");
+        loguea("b@correo.com");
+
+        // Un id_usuario en el cuerpo se ignora: solo se da de baja el dueño del token.
+        HttpResponse<String> r = post("/usuarios/elimina_usuario", tokenA, Map.of("id_usuario", 999));
+
+        assertEquals(200, r.statusCode());
+        assertEquals(0, usuariosEnBase("a@correo.com"));
+        assertEquals(1, usuariosEnBase("b@correo.com"));
+    }
+
+    @Test
+    void eliminaUsuarioSinTokenOInvalidoDevuelve401SinLlamarACompras() throws Exception {
+        comprasVaciaCarritoBien();
+        post("/usuarios/alta_usuario", null, usuario("seguro@correo.com"));
+
+        assertEquals(401, post("/usuarios/elimina_usuario", null, Map.of()).statusCode());
+        assertEquals(401, post("/usuarios/elimina_usuario", "tokenInvalido", Map.of()).statusCode());
+
+        assertEquals(1, usuariosEnBase("seguro@correo.com"));
+        compras.verify(0, postRequestedFor(urlEqualTo("/compras/vacia_carrito_usuario")));
     }
 
     static HttpResponse<String> post(String ruta, String token, Map<String, ?> cuerpo) throws Exception {

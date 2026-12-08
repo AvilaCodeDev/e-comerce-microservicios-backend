@@ -1,7 +1,8 @@
 package com.tienda.usuarios;
 
-/** Conexión a MySQL; en producción viene de variables de entorno (Secrets de Kubernetes). */
-public record Config(String host, int port, String database, String user, String password, boolean ssl) {
+/** Conexión a MySQL y URL de compras; en producción vienen de variables de entorno. */
+public record Config(String host, int port, String database, String user, String password, boolean ssl,
+                     String comprasUrl) {
 
     public static Config fromEnv() {
         return new Config(
@@ -10,7 +11,8 @@ public record Config(String host, int port, String database, String user, String
                 System.getenv().getOrDefault("DB_NAME", "t92016630426bdgu"),
                 requerida("DB_USER"),
                 requerida("DB_PASSWORD"),
-                !"false".equalsIgnoreCase(System.getenv().getOrDefault("DB_SSL", "true")));
+                !"false".equalsIgnoreCase(System.getenv().getOrDefault("DB_SSL", "true")),
+                System.getenv().getOrDefault("COMPRAS_URL", "http://compras:8080"));
     }
 
     public String jdbcUrl() {

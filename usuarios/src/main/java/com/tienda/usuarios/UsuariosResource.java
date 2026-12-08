@@ -21,9 +21,11 @@ public class UsuariosResource {
     private static final SecureRandom RANDOM = new SecureRandom();
 
     private final UsuarioRepository repo;
+    private final ComprasClient compras;
 
-    public UsuariosResource(UsuarioRepository repo) {
+    public UsuariosResource(UsuarioRepository repo, ComprasClient compras) {
         this.repo = repo;
+        this.compras = compras;
     }
 
     public record Login(String email, String password) {}
@@ -97,6 +99,16 @@ public class UsuariosResource {
     @Path("elimina_foto")
     public Mensaje eliminaFoto(@HeaderParam("Authorization") String authorization) throws SQLException {
         repo.eliminaFoto(autentica(authorization).idUsuario());
+        return Mensaje.OK;
+    }
+
+    /** Baja de la cuenta del dueño del token: si compras no vacía el Carrito, no se borra nada. */
+    @POST
+    @Path("elimina_usuario")
+    public Mensaje eliminaUsuario(@HeaderParam("Authorization") String authorization) throws SQLException {
+        long idUsuario = autentica(authorization).idUsuario();
+        compras.vaciaCarrito(idUsuario);
+        repo.elimina(idUsuario);
         return Mensaje.OK;
     }
 
