@@ -56,11 +56,56 @@ public class ArticulosResource {
     public ArticuloRepository.Detalle consultaArticulo(@HeaderParam("Authorization") String authorization,
                                                        ConsultaArticulo cuerpo) throws SQLException {
         autentica(authorization);
-        if (cuerpo == null || cuerpo.idArticulo() == null) {
-            throw ApiException.solicitudInvalida("Faltan campos obligatorios: id_articulo");
-        }
-        return repo.consulta(cuerpo.idArticulo())
+        return repo.consulta(idArticulo(cuerpo == null ? null : cuerpo.idArticulo()))
                 .orElseThrow(() -> ApiException.solicitudInvalida("El artículo no existe"));
+    }
+
+    /** Cuerpo de modifica_articulo; los datos del Artículo se reemplazan por completo. */
+    public record ModificaArticulo(Long idArticulo, String nombre, String descripcion, BigDecimal precio) {}
+
+    /** Cuerpo de agrega_foto; la foto va en Base64. */
+    public record AgregaFoto(Long idArticulo, String foto) {}
+
+    /** Cuerpo de quita_foto. */
+    public record QuitaFoto(Long idArticulo, Long idFoto) {}
+
+    @POST
+    @Path("modifica_articulo")
+    public Mensaje modificaArticulo(@HeaderParam("Authorization") String authorization, ModificaArticulo cuerpo)
+            throws SQLException {
+        autentica(authorization);
+        List<String> faltantes = new ArrayList<>();
+        if (cuerpo == null || cuerpo.idArticulo() == null) faltantes.add("id_articulo");
+        if (cuerpo == null || vacio(cuerpo.nombre())) faltantes.add("nombre");
+        if (cuerpo == null || vacio(cuerpo.descripcion())) faltantes.add("descripcion");
+        if (cuerpo == null || cuerpo.precio() == null) faltantes.add("precio");
+        if (!faltantes.isEmpty()) {
+            throw ApiException.solicitudInvalida("Faltan campos obligatorios: " + String.join(", ", faltantes));
+        }
+        validaDatos(cuerpo.nombre(), cuerpo.descripcion(), cuerpo.precio());
+        repo.modifica(cuerpo.idArticulo(), cuerpo.nombre().trim(), cuerpo.descripcion().trim(), cuerpo.precio());
+        return Mensaje.OK;
+    }
+
+    @POST
+    @Path("agrega_foto")
+    public Mensaje agregaFoto(@HeaderParam("Authorization") String authorization, AgregaFoto cuerpo)
+            throws SQLException {
+        autentica(authorization);
+        long id = idArticulo(cuerpo == null ? null : cuerpo.idArticulo());
+        repo.agregaFoto(id, decodificaFoto(cuerpo.foto()));
+        return Mensaje.OK;
+    }
+
+    @POST
+    @Path("quita_foto")
+    public Mensaje quitaFoto(@HeaderParam("Authorization") String authorization, QuitaFoto cuerpo)
+            throws SQLException {
+        autentica(authorization);
+        long id = idArticulo(cuerpo == null ? null : cuerpo.idArticulo());
+        if (cuerpo.idFoto() == null) throw ApiException.solicitudInvalida("Faltan campos obligatorios: id_foto");
+        repo.quitaFoto(id, cuerpo.idFoto());
+        return Mensaje.OK;
     }
 
     @POST
@@ -104,20 +149,37 @@ public class ArticulosResource {
         if (!faltantes.isEmpty()) {
             throw ApiException.solicitudInvalida("Faltan campos obligatorios: " + String.join(", ", faltantes));
         }
-        if (cuerpo.nombre().trim().length() > MAX_NOMBRE) {
+        validaDatos(cuerpo.nombre(), cuerpo.descripcion(), cuerpo.precio());
+        if (cuerpo.cantidad() < 0) throw ApiException.solicitudInvalida("cantidad no puede ser negativa");
+    }
+
+    /** Reglas de nombre, descripción y precio compartidas por el alta y la modificación (ya sin nulos). */
+    private static void validaDatos(String nombre, String descripcion, BigDecimal precio) {
+        if (nombre.trim().length() > MAX_NOMBRE) {
             throw ApiException.solicitudInvalida("nombre no puede exceder " + MAX_NOMBRE + " caracteres");
         }
-        if (cuerpo.descripcion().trim().length() > MAX_DESCRIPCION) {
+        if (descripcion.trim().length() > MAX_DESCRIPCION) {
             throw ApiException.solicitudInvalida("descripcion no puede exceder " + MAX_DESCRIPCION + " caracteres");
         }
-        if (cuerpo.precio().signum() < 0) throw ApiException.solicitudInvalida("precio no puede ser negativo");
-        if (cuerpo.precio().stripTrailingZeros().scale() > 2) {
+        if (precio.signum() < 0) throw ApiException.solicitudInvalida("precio no puede ser negativo");
+        if (precio.stripTrailingZeros().scale() > 2) {
             throw ApiException.solicitudInvalida("precio debe tener máximo dos decimales");
         }
-        if (cuerpo.precio().compareTo(MAX_PRECIO) > 0) {
-            throw ApiException.solicitudInvalida("precio excede el máximo permitido");
+        if (precio.compareTo(MAX_PRECIO) > 0) throw ApiException.solicitudInvalida("precio excede el máximo permitido");
+    }
+
+    private static byte[] decodificaFoto(String base64) {
+        if (vacio(base64)) throw ApiException.solicitudInvalida("Faltan campos obligatorios: foto");
+        try {
+            return Base64.getDecoder().decode(base64);
+        } catch (IllegalArgumentException e) {
+            throw ApiException.solicitudInvalida("La foto debe estar en Base64 válido");
         }
-        if (cuerpo.cantidad() < 0) throw ApiException.solicitudInvalida("cantidad no puede ser negativa");
+    }
+
+    private static long idArticulo(Long id) {
+        if (id == null) throw ApiException.solicitudInvalida("Faltan campos obligatorios: id_articulo");
+        return id;
     }
 
     private static List<byte[]> decodificaFotos(List<String> fotos) {

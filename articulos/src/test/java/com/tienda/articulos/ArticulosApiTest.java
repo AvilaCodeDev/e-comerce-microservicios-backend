@@ -311,8 +311,10 @@ class ArticulosApiTest {
         assertEquals("Teclado mecánico", json.get("descripcion").asText());
         assertTrue(r.body().contains("\"precio\":1299.50"), r.body());
         assertEquals(2, json.get("fotos").size());
-        assertArrayEquals(FOTO_1, Base64.getDecoder().decode(json.get("fotos").get(0).asText()));
-        assertArrayEquals(FOTO_2, Base64.getDecoder().decode(json.get("fotos").get(1).asText()));
+        assertArrayEquals(FOTO_1, Base64.getDecoder().decode(json.get("fotos").get(0).get("foto").asText()));
+        assertArrayEquals(FOTO_2, Base64.getDecoder().decode(json.get("fotos").get(1).get("foto").asText()));
+        assertEquals(idsFotos(id), List.of(json.get("fotos").get(0).get("id_foto").asLong(),
+                json.get("fotos").get(1).get("id_foto").asLong()));
     }
 
     @Test
@@ -386,6 +388,158 @@ class ArticulosApiTest {
             assertEquals(401, post("/articulos/" + ruta, null, cuerpo).statusCode(), ruta);
             assertEquals(401, post("/articulos/" + ruta, "tokenInvalido", cuerpo).statusCode(), ruta);
         }
+    }
+
+    static List<Long> idsFotos(long idArticulo) throws SQLException {
+        List<Long> ids = new java.util.ArrayList<>();
+        try (Connection c = conexion(); Statement s = c.createStatement()) {
+            ResultSet rs = s.executeQuery("SELECT id_foto FROM fotos_articulos WHERE id_articulo = " + idArticulo
+                    + " ORDER BY id_foto");
+            while (rs.next()) ids.add(rs.getLong(1));
+        }
+        return ids;
+    }
+
+    static Map<String, Object> modificacion(long id) {
+        Map<String, Object> m = new HashMap<>();
+        m.put("id_articulo", id);
+        m.put("nombre", "Teclado RGB");
+        m.put("descripcion", "Con luces");
+        m.put("precio", new BigDecimal("1500.00"));
+        return m;
+    }
+
+    @Test
+    void modificaNombreDescripcionYPrecioSinTocarLasFotos() throws Exception {
+        long id = insertaArticulo("Teclado", "Mecánico", "10.00", FOTO_1);
+
+        HttpResponse<String> r = post("/articulos/modifica_articulo", TOKEN, modificacion(id));
+
+        assertEquals(200, r.statusCode());
+        assertEquals("OK", mensaje(r));
+        var consulta = Json.lee(post("/articulos/consulta_articulo", TOKEN, Map.of("id_articulo", id)).body());
+        assertEquals("Teclado RGB", consulta.get("nombre").asText());
+        assertEquals("Con luces", consulta.get("descripcion").asText());
+        assertEquals(1500.0, consulta.get("precio").asDouble());
+        assertEquals(1, consulta.get("fotos").size());
+    }
+
+    @Test
+    void modificaConLosMismosDatosDevuelve200() throws Exception {
+        long id = insertaArticulo("Teclado RGB", "Con luces", "1500.00");
+
+        assertEquals(200, post("/articulos/modifica_articulo", TOKEN, modificacion(id)).statusCode());
+    }
+
+    @Test
+    void modificaValidaCamposYExistencia() throws Exception {
+        long id = insertaArticulo("Teclado", "Mecánico", "10.00");
+
+        HttpResponse<String> inexistente = post("/articulos/modifica_articulo", TOKEN, modificacion(999));
+        assertEquals(400, inexistente.statusCode());
+        assertEquals("El artículo no existe", mensaje(inexistente));
+
+        Map<String, Object> faltan = modificacion(id);
+        faltan.remove("nombre");
+        faltan.remove("precio");
+        assertEquals("Faltan campos obligatorios: nombre, precio",
+                mensaje(post("/articulos/modifica_articulo", TOKEN, faltan)));
+
+        Map<String, Object> sinId = modificacion(id);
+        sinId.remove("id_articulo");
+        assertEquals("Faltan campos obligatorios: id_articulo",
+                mensaje(post("/articulos/modifica_articulo", TOKEN, sinId)));
+
+        Map<String, Object> negativo = modificacion(id);
+        negativo.put("precio", -5);
+        assertEquals("precio no puede ser negativo", mensaje(post("/articulos/modifica_articulo", TOKEN, negativo)));
+
+        Map<String, Object> decimales = modificacion(id);
+        decimales.put("precio", new BigDecimal("1.999"));
+        assertEquals("precio debe tener máximo dos decimales",
+                mensaje(post("/articulos/modifica_articulo", TOKEN, decimales)));
+
+        Map<String, Object> largo = modificacion(id);
+        largo.put("nombre", "x".repeat(101));
+        assertEquals("nombre no puede exceder 100 caracteres",
+                mensaje(post("/articulos/modifica_articulo", TOKEN, largo)));
+
+        var consulta = Json.lee(post("/articulos/consulta_articulo", TOKEN, Map.of("id_articulo", id)).body());
+        assertEquals("Teclado", consulta.get("nombre").asText());
+    }
+
+    @Test
+    void agregaFotoAUnArticuloExistente() throws Exception {
+        long id = insertaArticulo("Teclado", "Mecánico", "10.00", FOTO_1);
+
+        HttpResponse<String> r = post("/articulos/agrega_foto", TOKEN, Map.of("id_articulo", id, "foto", b64(FOTO_2)));
+
+        assertEquals(200, r.statusCode());
+        assertEquals("OK", mensaje(r));
+        var fotos = Json.lee(post("/articulos/consulta_articulo", TOKEN, Map.of("id_articulo", id)).body())
+                .get("fotos");
+        assertEquals(2, fotos.size());
+        assertArrayEquals(FOTO_2, Base64.getDecoder().decode(fotos.get(1).get("foto").asText()));
+    }
+
+    @Test
+    void agregaFotoValidaArticuloYFoto() throws Exception {
+        long id = insertaArticulo("Teclado", "Mecánico", "10.00");
+
+        HttpResponse<String> inexistente = post("/articulos/agrega_foto", TOKEN,
+                Map.of("id_articulo", 999, "foto", b64(FOTO_1)));
+        assertEquals(400, inexistente.statusCode());
+        assertEquals("El artículo no existe", mensaje(inexistente));
+
+        assertEquals("Faltan campos obligatorios: foto",
+                mensaje(post("/articulos/agrega_foto", TOKEN, Map.of("id_articulo", id))));
+        assertEquals("La foto debe estar en Base64 válido",
+                mensaje(post("/articulos/agrega_foto", TOKEN, Map.of("id_articulo", id, "foto", "%%%"))));
+        assertEquals(0, cuenta("fotos_articulos"));
+    }
+
+    @Test
+    void quitaFotoDeUnArticulo() throws Exception {
+        long id = insertaArticulo("Teclado", "Mecánico", "10.00", FOTO_1, FOTO_2);
+        List<Long> fotos = idsFotos(id);
+
+        HttpResponse<String> r = post("/articulos/quita_foto", TOKEN, Map.of("id_articulo", id, "id_foto", fotos.get(0)));
+
+        assertEquals(200, r.statusCode());
+        assertEquals("OK", mensaje(r));
+        assertEquals(List.of(fotos.get(1)), idsFotos(id));
+    }
+
+    @Test
+    void quitaFotoInexistenteOAjenaDevuelve400SinBorrarNada() throws Exception {
+        long id = insertaArticulo("Teclado", "Mecánico", "10.00", FOTO_1);
+        long otro = insertaArticulo("Ratón", "Inalámbrico", "5.00", FOTO_2);
+        long fotoDeOtro = idsFotos(otro).get(0);
+
+        HttpResponse<String> ajena = post("/articulos/quita_foto", TOKEN, Map.of("id_articulo", id, "id_foto", fotoDeOtro));
+        assertEquals(400, ajena.statusCode());
+        assertEquals("La foto no existe en el artículo", mensaje(ajena));
+        assertEquals(400, post("/articulos/quita_foto", TOKEN, Map.of("id_articulo", id, "id_foto", 9999)).statusCode());
+        assertEquals("Faltan campos obligatorios: id_foto",
+                mensaje(post("/articulos/quita_foto", TOKEN, Map.of("id_articulo", id))));
+        assertEquals(2, cuenta("fotos_articulos"));
+    }
+
+    @Test
+    void modificarYGestionarFotosRequierenTokenValido() throws Exception {
+        long id = insertaArticulo("Teclado", "Mecánico", "10.00", FOTO_1);
+        long foto = idsFotos(id).get(0);
+        Map<String, Object> cuerpo = modificacion(id);
+        cuerpo.put("foto", b64(FOTO_2));
+        cuerpo.put("id_foto", foto);
+
+        for (String ruta : List.of("modifica_articulo", "agrega_foto", "quita_foto")) {
+            assertEquals(401, post("/articulos/" + ruta, null, cuerpo).statusCode(), ruta);
+            assertEquals(401, post("/articulos/" + ruta, "tokenInvalido", cuerpo).statusCode(), ruta);
+        }
+        assertEquals(List.of(foto), idsFotos(id));
+        var consulta = Json.lee(post("/articulos/consulta_articulo", TOKEN, Map.of("id_articulo", id)).body());
+        assertEquals("Teclado", consulta.get("nombre").asText());
     }
 
     static HttpResponse<String> post(String ruta, String token, Map<String, ?> cuerpo) throws Exception {
