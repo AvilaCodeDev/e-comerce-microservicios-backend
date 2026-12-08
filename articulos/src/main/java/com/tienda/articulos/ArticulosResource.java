@@ -1,0 +1,102 @@
+package com.tienda.articulos;
+
+import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.HeaderParam;
+import jakarta.ws.rs.POST;
+import jakarta.ws.rs.Path;
+import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.core.MediaType;
+import java.math.BigDecimal;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.List;
+
+/** Operaciones RPC de Gestión de artículos: POST con cuerpo JSON y nombres en snake_case. */
+@Path("articulos")
+@Consumes(MediaType.APPLICATION_JSON)
+@Produces(MediaType.APPLICATION_JSON)
+public class ArticulosResource {
+
+    private static final int MAX_NOMBRE = 100;
+    private static final int MAX_DESCRIPCION = 500;
+    private static final BigDecimal MAX_PRECIO = new BigDecimal("99999999.99");
+
+    private final ArticuloRepository repo;
+    private final UsuariosClient usuarios;
+    private final ComprasClient compras;
+
+    public ArticulosResource(ArticuloRepository repo, UsuariosClient usuarios, ComprasClient compras) {
+        this.repo = repo;
+        this.usuarios = usuarios;
+        this.compras = compras;
+    }
+
+    /** Alta del Artículo con fotos; registra las Existencias en compras antes del commit local. */
+    @POST
+    @Path("alta_articulo")
+    public Mensaje altaArticulo(@HeaderParam("Authorization") String authorization, AltaArticulo cuerpo)
+            throws SQLException {
+        autentica(authorization);
+        valida(cuerpo);
+        List<byte[]> fotos = decodificaFotos(cuerpo.fotos());
+        repo.alta(cuerpo.nombre().trim(), cuerpo.descripcion().trim(), cuerpo.precio(), fotos,
+                id -> compras.altaArticulo(id, cuerpo.cantidad()));
+        return Mensaje.OK;
+    }
+
+    private void autentica(String authorization) {
+        String token = extraeToken(authorization);
+        if (token == null) throw ApiException.noAutorizado("Token ausente o inválido");
+        usuarios.valida(token);
+    }
+
+    static String extraeToken(String authorization) {
+        if (authorization == null || !authorization.startsWith("Bearer ")) return null;
+        String token = authorization.substring("Bearer ".length()).trim();
+        return token.isEmpty() ? null : token;
+    }
+
+    private static void valida(AltaArticulo cuerpo) {
+        List<String> faltantes = new ArrayList<>();
+        if (cuerpo == null || vacio(cuerpo.nombre())) faltantes.add("nombre");
+        if (cuerpo == null || vacio(cuerpo.descripcion())) faltantes.add("descripcion");
+        if (cuerpo == null || cuerpo.precio() == null) faltantes.add("precio");
+        if (cuerpo == null || cuerpo.cantidad() == null) faltantes.add("cantidad");
+        if (cuerpo == null || cuerpo.fotos() == null || cuerpo.fotos().isEmpty()) faltantes.add("fotos");
+        if (!faltantes.isEmpty()) {
+            throw ApiException.solicitudInvalida("Faltan campos obligatorios: " + String.join(", ", faltantes));
+        }
+        if (cuerpo.nombre().trim().length() > MAX_NOMBRE) {
+            throw ApiException.solicitudInvalida("nombre no puede exceder " + MAX_NOMBRE + " caracteres");
+        }
+        if (cuerpo.descripcion().trim().length() > MAX_DESCRIPCION) {
+            throw ApiException.solicitudInvalida("descripcion no puede exceder " + MAX_DESCRIPCION + " caracteres");
+        }
+        if (cuerpo.precio().signum() < 0) throw ApiException.solicitudInvalida("precio no puede ser negativo");
+        if (cuerpo.precio().stripTrailingZeros().scale() > 2) {
+            throw ApiException.solicitudInvalida("precio debe tener máximo dos decimales");
+        }
+        if (cuerpo.precio().compareTo(MAX_PRECIO) > 0) {
+            throw ApiException.solicitudInvalida("precio excede el máximo permitido");
+        }
+        if (cuerpo.cantidad() < 0) throw ApiException.solicitudInvalida("cantidad no puede ser negativa");
+    }
+
+    private static List<byte[]> decodificaFotos(List<String> fotos) {
+        List<byte[]> resultado = new ArrayList<>();
+        for (String base64 : fotos) {
+            if (vacio(base64)) throw ApiException.solicitudInvalida("Las fotos no pueden estar vacías");
+            try {
+                resultado.add(Base64.getDecoder().decode(base64));
+            } catch (IllegalArgumentException e) {
+                throw ApiException.solicitudInvalida("Las fotos deben estar en Base64 válido");
+            }
+        }
+        return resultado;
+    }
+
+    private static boolean vacio(String valor) {
+        return valor == null || valor.isBlank();
+    }
+}
