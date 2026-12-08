@@ -1,0 +1,38 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: compras
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: compras
+  template:
+    metadata:
+      labels:
+        app: compras
+    spec:
+      containers:
+        - name: compras
+          image: <TU_ACR>.azurecr.io/compras:latest
+          ports:
+            - containerPort: 8080
+          envFrom:
+            - secretRef:
+                name: compras-db
+          env:
+            - name: USUARIOS_URL
+              value: http://usuarios:8080
+            - name: ARTICULOS_URL
+              value: http://articulos:8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: compras
+spec:
+  selector:
+    app: compras
+  ports:
+    - port: 8080
+      targetPort: 8080

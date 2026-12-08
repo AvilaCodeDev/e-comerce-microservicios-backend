@@ -1,0 +1,38 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: articulos
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: articulos
+  template:
+    metadata:
+      labels:
+        app: articulos
+    spec:
+      containers:
+        - name: articulos
+          image: <TU_ACR>.azurecr.io/articulos:latest
+          ports:
+            - containerPort: 8080
+          envFrom:
+            - secretRef:
+                name: articulos-db
+          env:
+            - name: USUARIOS_URL
+              value: http://usuarios:8080
+            - name: COMPRAS_URL
+              value: http://compras:8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: articulos
+spec:
+  selector:
+    app: articulos
+  ports:
+    - port: 8080
+      targetPort: 8080
