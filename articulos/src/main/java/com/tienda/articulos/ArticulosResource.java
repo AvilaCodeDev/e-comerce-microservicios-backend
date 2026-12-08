@@ -45,6 +45,43 @@ public class ArticulosResource {
         return Mensaje.OK;
     }
 
+    /** Cuerpo de consulta_articulo; id_articulo es objeto para distinguir "falta" de 0. */
+    public record ConsultaArticulo(Long idArticulo) {}
+
+    /** Cuerpo de busca_articulos. */
+    public record BuscaArticulos(String texto) {}
+
+    @POST
+    @Path("consulta_articulo")
+    public ArticuloRepository.Detalle consultaArticulo(@HeaderParam("Authorization") String authorization,
+                                                       ConsultaArticulo cuerpo) throws SQLException {
+        autentica(authorization);
+        if (cuerpo == null || cuerpo.idArticulo() == null) {
+            throw ApiException.solicitudInvalida("Faltan campos obligatorios: id_articulo");
+        }
+        return repo.consulta(cuerpo.idArticulo())
+                .orElseThrow(() -> ApiException.solicitudInvalida("El artículo no existe"));
+    }
+
+    @POST
+    @Path("lista_articulos")
+    public List<ArticuloRepository.Resumen> listaArticulos(@HeaderParam("Authorization") String authorization)
+            throws SQLException {
+        autentica(authorization);
+        return repo.lista();
+    }
+
+    @POST
+    @Path("busca_articulos")
+    public List<ArticuloRepository.Resumen> buscaArticulos(@HeaderParam("Authorization") String authorization,
+                                                           BuscaArticulos cuerpo) throws SQLException {
+        autentica(authorization);
+        if (cuerpo == null || vacio(cuerpo.texto())) {
+            throw ApiException.solicitudInvalida("Faltan campos obligatorios: texto");
+        }
+        return repo.busca(cuerpo.texto().trim());
+    }
+
     private void autentica(String authorization) {
         String token = extraeToken(authorization);
         if (token == null) throw ApiException.noAutorizado("Token ausente o inválido");

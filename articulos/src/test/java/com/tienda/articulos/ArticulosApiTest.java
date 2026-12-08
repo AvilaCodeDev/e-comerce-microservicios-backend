@@ -6,6 +6,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.client.WireMock;
@@ -269,6 +270,122 @@ class ArticulosApiTest {
 
         assertEquals(500, r.statusCode());
         assertEquals("Error interno del servidor", mensaje(r));
+    }
+
+    static long insertaArticulo(String nombre, String descripcion, String precio, byte[]... fotos)
+            throws SQLException {
+        try (Connection c = conexion(); Statement s = c.createStatement()) {
+            s.executeUpdate("INSERT INTO stock (nombre, descripcion, precio) VALUES ('" + nombre + "','"
+                    + descripcion + "'," + precio + ")", Statement.RETURN_GENERATED_KEYS);
+            ResultSet keys = s.getGeneratedKeys();
+            keys.next();
+            long id = keys.getLong(1);
+            for (byte[] foto : fotos) {
+                try (java.sql.PreparedStatement ps = c.prepareStatement(
+                        "INSERT INTO fotos_articulos (foto, id_articulo) VALUES (?,?)")) {
+                    ps.setBytes(1, foto);
+                    ps.setLong(2, id);
+                    ps.executeUpdate();
+                }
+            }
+            return id;
+        }
+    }
+
+    static List<String> nombres(HttpResponse<String> r) {
+        List<String> resultado = new java.util.ArrayList<>();
+        Json.lee(r.body()).forEach(a -> resultado.add(a.get("nombre").asText()));
+        return resultado;
+    }
+
+    @Test
+    void consultaArticuloDevuelveDatosYFotos() throws Exception {
+        long id = insertaArticulo("Teclado", "Teclado mecánico", "1299.50", FOTO_1, FOTO_2);
+
+        HttpResponse<String> r = post("/articulos/consulta_articulo", TOKEN, Map.of("id_articulo", id));
+
+        assertEquals(200, r.statusCode());
+        var json = Json.lee(r.body());
+        assertEquals(id, json.get("id_articulo").asLong());
+        assertEquals("Teclado", json.get("nombre").asText());
+        assertEquals("Teclado mecánico", json.get("descripcion").asText());
+        assertTrue(r.body().contains("\"precio\":1299.50"), r.body());
+        assertEquals(2, json.get("fotos").size());
+        assertArrayEquals(FOTO_1, Base64.getDecoder().decode(json.get("fotos").get(0).asText()));
+        assertArrayEquals(FOTO_2, Base64.getDecoder().decode(json.get("fotos").get(1).asText()));
+    }
+
+    @Test
+    void consultaArticuloInexistenteODatosInvalidosDevuelve400() throws Exception {
+        HttpResponse<String> inexistente = post("/articulos/consulta_articulo", TOKEN, Map.of("id_articulo", 999));
+        assertEquals(400, inexistente.statusCode());
+        assertEquals("El artículo no existe", mensaje(inexistente));
+
+        HttpResponse<String> sinId = post("/articulos/consulta_articulo", TOKEN, Map.of());
+        assertEquals(400, sinId.statusCode());
+        assertEquals("Faltan campos obligatorios: id_articulo", mensaje(sinId));
+    }
+
+    @Test
+    void listaArticulosDevuelveElCatalogoSinFotos() throws Exception {
+        insertaArticulo("Teclado", "Mecánico", "10.00", FOTO_1);
+        insertaArticulo("Ratón", "Inalámbrico", "5.25");
+
+        HttpResponse<String> r = post("/articulos/lista_articulos", TOKEN, Map.of());
+
+        assertEquals(200, r.statusCode());
+        assertEquals(List.of("Teclado", "Ratón"), nombres(r));
+        assertTrue(r.body().contains("\"precio\":5.25"), r.body());
+    }
+
+    @Test
+    void listaArticulosSinArticulosDevuelveListaVacia() throws Exception {
+        HttpResponse<String> r = post("/articulos/lista_articulos", TOKEN, Map.of());
+
+        assertEquals(200, r.statusCode());
+        assertEquals(0, Json.lee(r.body()).size());
+    }
+
+    @Test
+    void buscaPorTextoEnNombreODescripcionSinDistinguirMayusculas() throws Exception {
+        insertaArticulo("Teclado", "Mecánico RGB", "10.00");
+        insertaArticulo("Ratón", "Con teclado numérico integrado", "5.00");
+        insertaArticulo("Monitor", "Pantalla 24 pulgadas", "99.00");
+
+        HttpResponse<String> r = post("/articulos/busca_articulos", TOKEN, Map.of("texto", "TECLADO"));
+
+        assertEquals(200, r.statusCode());
+        assertEquals(List.of("Teclado", "Ratón"), nombres(r));
+        assertEquals(List.of(), nombres(post("/articulos/busca_articulos", TOKEN, Map.of("texto", "impresora"))));
+    }
+
+    @Test
+    void buscaTrataLosComodinesLikeComoTextoLiteral() throws Exception {
+        insertaArticulo("Cable 50% algodón", "Largo", "3.00");
+        insertaArticulo("Cable normal", "Corto", "2.00");
+
+        assertEquals(List.of("Cable 50% algodón"),
+                nombres(post("/articulos/busca_articulos", TOKEN, Map.of("texto", "50%"))));
+        assertEquals(List.of(), nombres(post("/articulos/busca_articulos", TOKEN, Map.of("texto", "_"))));
+    }
+
+    @Test
+    void buscaSinTextoDevuelve400() throws Exception {
+        HttpResponse<String> r = post("/articulos/busca_articulos", TOKEN, Map.of("texto", "  "));
+
+        assertEquals(400, r.statusCode());
+        assertEquals("Faltan campos obligatorios: texto", mensaje(r));
+    }
+
+    @Test
+    void consultaListadoYBusquedaRequierenTokenValido() throws Exception {
+        long id = insertaArticulo("Teclado", "Mecánico", "10.00");
+
+        for (String ruta : List.of("consulta_articulo", "lista_articulos", "busca_articulos")) {
+            Map<String, Object> cuerpo = Map.of("id_articulo", id, "texto", "Tec");
+            assertEquals(401, post("/articulos/" + ruta, null, cuerpo).statusCode(), ruta);
+            assertEquals(401, post("/articulos/" + ruta, "tokenInvalido", cuerpo).statusCode(), ruta);
+        }
     }
 
     static HttpResponse<String> post(String ruta, String token, Map<String, ?> cuerpo) throws Exception {
