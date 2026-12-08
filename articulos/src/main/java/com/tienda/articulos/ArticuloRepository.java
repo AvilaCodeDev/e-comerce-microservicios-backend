@@ -23,9 +23,14 @@ public class ArticuloRepository {
     /** Artículo sin fotos, como aparece en listados y búsquedas. */
     public record Resumen(long idArticulo, String nombre, String descripcion, BigDecimal precio) {}
 
-    /** Artículo con sus fotos en Base64. */
+    /** Foto de un Artículo en Base64, con el id que se usa para quitarla. */
+    public record Foto(long idFoto, String foto) {}
+
+    /** Artículo con sus fotos. */
     public record Detalle(long idArticulo, String nombre, String descripcion, BigDecimal precio,
-                          List<String> fotos) {}
+                          List<Foto> fotos) {}
+
+    private static final int FK_VIOLADA = 1452;
 
     private static final String SELECT_RESUMEN = "SELECT id_articulo, nombre, descripcion, precio FROM stock";
 
@@ -90,17 +95,72 @@ public class ArticuloRepository {
                     resumen = resumen(rs);
                 }
             }
-            List<String> fotos = new ArrayList<>();
+            List<Foto> fotos = new ArrayList<>();
             try (PreparedStatement ps = c.prepareStatement(
-                    "SELECT foto FROM fotos_articulos WHERE id_articulo = ? ORDER BY id_foto")) {
+                    "SELECT id_foto, foto FROM fotos_articulos WHERE id_articulo = ? ORDER BY id_foto")) {
                 ps.setLong(1, idArticulo);
                 try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) fotos.add(Base64.getEncoder().encodeToString(rs.getBytes(1)));
+                    while (rs.next()) {
+                        fotos.add(new Foto(rs.getLong(1), Base64.getEncoder().encodeToString(rs.getBytes(2))));
+                    }
                 }
             }
             return Optional.of(new Detalle(resumen.idArticulo(), resumen.nombre(), resumen.descripcion(),
                     resumen.precio(), fotos));
         }
+    }
+
+    /** Falla con 400 si el Artículo no existe. */
+    public void modifica(long idArticulo, String nombre, String descripcion, BigDecimal precio)
+            throws SQLException {
+        try (Connection c = db.conexion();
+             PreparedStatement ps = c.prepareStatement(
+                     "UPDATE stock SET nombre = ?, descripcion = ?, precio = ? WHERE id_articulo = ?")) {
+            ps.setString(1, nombre);
+            ps.setString(2, descripcion);
+            ps.setBigDecimal(3, precio);
+            ps.setLong(4, idArticulo);
+            // MySQL cuenta 0 filas si los valores no cambian, así que se confirma que existe.
+            if (ps.executeUpdate() == 0 && !existe(c, idArticulo)) throw articuloInexistente();
+        }
+    }
+
+    /** Falla con 400 si el Artículo no existe. */
+    public void agregaFoto(long idArticulo, byte[] foto) throws SQLException {
+        try (Connection c = db.conexion();
+             PreparedStatement ps = c.prepareStatement(
+                     "INSERT INTO fotos_articulos (foto, id_articulo) VALUES (?,?)")) {
+            ps.setBytes(1, foto);
+            ps.setLong(2, idArticulo);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            if (e.getErrorCode() == FK_VIOLADA) throw articuloInexistente();
+            throw e;
+        }
+    }
+
+    /** Falla con 400 si la foto no existe o no es de ese Artículo. */
+    public void quitaFoto(long idArticulo, long idFoto) throws SQLException {
+        try (Connection c = db.conexion();
+             PreparedStatement ps = c.prepareStatement(
+                     "DELETE FROM fotos_articulos WHERE id_foto = ? AND id_articulo = ?")) {
+            ps.setLong(1, idFoto);
+            ps.setLong(2, idArticulo);
+            if (ps.executeUpdate() == 0) throw ApiException.solicitudInvalida("La foto no existe en el artículo");
+        }
+    }
+
+    private static boolean existe(Connection c, long idArticulo) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT 1 FROM stock WHERE id_articulo = ?")) {
+            ps.setLong(1, idArticulo);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
+
+    private static ApiException articuloInexistente() {
+        return ApiException.solicitudInvalida("El artículo no existe");
     }
 
     public List<Resumen> lista() throws SQLException {
